@@ -161,16 +161,19 @@ while true; do
     # yq -o json -i ".job.schedule.hours[0] = \"$hours\"" "$json_file"
     yq -o json -i ".expression = \"${minutes} ${hours} * * *\"" "$json_file"
 
+
+    updated_string=$(cat $json_file | sed "s/{{cron_run_date}}/${hours}时${minutes}分/g")
+
     echo '----------------最终发送json----start---'$(date)'-----------------------------'
-    cat $json_file
+    # cat $json_file
+    echo -e $updated_string
 
     echo '----------------最终发送json----end---'$(date)'-----------------------------'
-
 
     sleep 1
     execute_with_retry curl --location --request POST "'https://www.fastcron.com/api/v1/cron_add?token=${ACCESS_TOKEN}'"  \
     --header "'Content-Type: application/json'" \
-    --data-raw "'$(cat $json_file)'"
+    --data-raw "'$(echo $updated_string)'"
 
     
     echo "----------------开始等待${SLEEP_TIME}-------"$(date)'-----------------------------'
