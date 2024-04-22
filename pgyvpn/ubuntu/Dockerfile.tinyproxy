@@ -3,7 +3,7 @@ FROM adockero/pgyvpn:ubuntu
 
 
 RUN apt update \
-    && apt install -y tinyproxy \
+    && apt install -y tinyproxy psmisc \
     && ln -s $(which tinyproxy) /usr/sbin/ \
     && mkdir -p /usr/share/pgyvpn/script/ \
     && mv /docker-entrypoint.sh /usr/share/pgyvpn/script/pgystart \
