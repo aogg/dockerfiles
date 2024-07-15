@@ -28,7 +28,7 @@ fi
 
 # mysqldump 进程的关键字
 # KEYWORD="mysqldump"
-KEYWORD="sshpass"
+KEYWORD="ssh -o"
 IMPORT_KEYWORD="mysql"
 IFS=',' read -ra IGNORE_PAIRS <<< "$IGNORE_DATABASE_TABLES"
 
