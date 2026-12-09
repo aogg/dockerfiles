@@ -35,7 +35,7 @@ docker run -d --name bifrost \
   --restart=always \
   -p 9900:9900 \
   -v bifrost-data:/data \
-  -e BIFROST_ADMIN_PASSWORD=your_password \
+  -e BIFROST_ADMIN_PASSWORD=Bifrost123 \
   adockero/bifrost:cli
 ```
 
@@ -43,6 +43,7 @@ docker run -d --name bifrost \
 
 - 地址：`http://<ip>:9900/_bifrost/`
 - 默认用户名：`admin`；密码由 `-e BIFROST_ADMIN_PASSWORD=...` 指定（每次容器启动都会按该变量重设密码）
+- **密码规则（上游密码策略）**：密码必须至少 6 位且同时包含字母和数字，否则启动时会报错退出（如 `Error: Config error: Password must contain both letters and digits`）。合法示例：`Bifrost123`、`Bifrost123!`；不合法示例：`password`（纯字母，无数字）、`123456`（纯数字）
 - 管理端默认只允许 `127.0.0.1`/`localhost` 访问。设置了 `BIFROST_ADMIN_PASSWORD` 后，入口脚本会自动执行 `bifrost admin passwd` + `bifrost admin remote enable`，宿主机/LAN 浏览器才能打开
 - 浏览器访问 Web UI 时不要禁用 gzip：管理端要求客户端支持 gzip，否则返回 `426 Upgrade Required`
 - 管理端功能：规则编辑、TLS 拦截域名管理、流量查看/搜索/重放、Values、Scripts、Metrics 等
@@ -87,7 +88,7 @@ docker cp bifrost:/data/bifrost-ca.crt ./bifrost-ca.crt
 | `BIFROST_ALLOW_LAN` | `true` | 是否放行局域网（私有网段）客户端，Docker 网桥属私有网段，关闭后宿主机可能无法使用代理 |
 | `BIFROST_WHITELIST` | 空 | 客户端 IP 白名单，逗号分隔，支持 CIDR，如 `192.168.1.0/24,10.0.0.5` |
 | `BIFROST_PROXY_USER` | 空 | 代理认证，格式 `USER:PASS`；逗号分隔可配多个（重复传 `--proxy-user`） |
-| `BIFROST_ADMIN_PASSWORD` | 空 | 管理端密码；设置后启动时自动 `admin passwd` 并开启 `admin remote enable` |
+| `BIFROST_ADMIN_PASSWORD` | 空 | 管理端密码；设置后启动时自动 `admin passwd` 并开启 `admin remote enable`。密码必须至少 6 位且同时包含字母和数字，否则容器启动失败（上游密码策略） |
 | `BIFROST_INTERCEPT` | `false` | 是否开启全局 TLS 抓包；建议关掉，用下面的域名白名单收窄 |
 | `BIFROST_INTERCEPT_INCLUDE` | 空 | TLS 抓包域名白名单，逗号分隔，支持通配符 `*.example.com` |
 | `BIFROST_INTERCEPT_EXCLUDE` | 空 | TLS 抓包排除域名，逗号分隔，优先级高于 include |
@@ -118,7 +119,7 @@ docker run -d --name bifrost \
   --restart=always \
   -p 9900:9900 -p 1080:1080 \
   -v bifrost-data:/data \
-  -e BIFROST_ADMIN_PASSWORD=your_password \
+  -e BIFROST_ADMIN_PASSWORD=Bifrost123 \
   -e BIFROST_PROXY_USER="user1:pass1,user2:pass2" \
   -e BIFROST_SOCKS5_PORT=1080 \
   -e BIFROST_INTERCEPT_INCLUDE="*.api.example.com" \
@@ -156,7 +157,7 @@ docker exec -it bifrost sh
   docker rm -f bifrost
   docker run -d --name bifrost --restart=always \
     -p 9900:9900 -v bifrost-data:/data \
-    -e BIFROST_ADMIN_PASSWORD=your_password \
+    -e BIFROST_ADMIN_PASSWORD=Bifrost123 \
     adockero/bifrost:cli
   ```
 - CA 首次生成后长期沿用，客户端已信任的证书不用重装；删了 `/data` 里的证书才会重新生成
