@@ -140,16 +140,15 @@ fi
 # dsh CLI 故意拒绝 --host 0.0.0.0，只能走配置层）
 # 容器需向外部暴露端口：docker run -p 3080:3080 ...
 #
-# 额外参数原样透传，例如浏览器从局域网 IP/域名访问时：
+# 通过 env 变量 DSH_TRUSTED_HOST 生成 --trusted-host 参数，在最后一行 exec 时透传：
 #   docker run ... -e DSH_TRUSTED_HOST="192.168.1.5" ...
-if [ -n "$DSH_TRUSTED_HOST" ]; then
+TRUSTED_ARGS=()
+if [ -n "${DSH_TRUSTED_HOST:-}" ]; then
   # 支持逗号分隔多个 host:port
-  TRUSTED_ARGS=()
   IFS=',' read -ra HOSTS <<< "$DSH_TRUSTED_HOST"
   for h in "${HOSTS[@]}"; do
     TRUSTED_ARGS+=(--trusted-host "$h")
   done
-  set -- "${TRUSTED_ARGS[@]}" "$@"
 fi
 
 # 执行初始化脚本目录：$DSH_HOME/docker-entrypoint-init-sh/*.sh
@@ -171,4 +170,4 @@ cat $DSH_HOME/profiles/web/cordis.patch.yml
 
 
 echo "启动"
-exec dsh --profile web --port "${PORT}" --no-open "$@"
+exec dsh --profile web --port "${PORT}" --no-open "${TRUSTED_ARGS[@]}" "$@"
