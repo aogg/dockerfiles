@@ -88,32 +88,33 @@ RUN git clone --depth 1 https://github.com/aogg/dsh-git-idea.git /opt/plugins/ds
     && pnpm run build
 
 
-RUN printf '%s\n' '' \
-        '- id: dsh-lanmode' \
-        '  config:' \
-        '    mode: direct' \
-        '    directHost: 0.0.0.0' \
-        '    directPort: 3080' \
-        '    mdns: true' \
-        '    pwa: true' \
-        '    mobileEnterSends: false' \
-        '    tls: self-signed' \
-        '    unlockPrivileged: true' \
-        '    lanPinRef: ""' \
-        '    tunnel: off' \
-        '    tunnelTokenRef: ""' \
-        '    tunnelPin: true' \
-        '    allow:' \
-        '      - 127.0.0.0/8' \
-        '    passwordAuth: false' \
-        '    authPasswordRef: ""' \
-        '    publicHost: ""' \
-        '    disabledUsers: []' \
-        '    trustedProxyCidrs: []' \
-        '    tlsSites: []' \
-        '    adaptiveCompression: true' \
-        >> ${DSH_HOME}_bak/profiles/web/cordis.patch.yml \
-    && dsh plugin --profile web add @goodandready/dsh-lanmode@0.8.13; \
+RUN echo "开始" \
+    # && printf '%s\n' '' \
+    #     '- id: dsh-lanmode' \
+    #     '  config:' \
+    #     '    mode: direct' \
+    #     '    directHost: 0.0.0.0' \
+    #     '    directPort: 3080' \
+    #     '    mdns: true' \
+    #     '    pwa: true' \
+    #     '    mobileEnterSends: false' \
+    #     '    tls: self-signed' \
+    #     '    unlockPrivileged: true' \
+    #     '    lanPinRef: ""' \
+    #     '    tunnel: off' \
+    #     '    tunnelTokenRef: ""' \
+    #     '    tunnelPin: true' \
+    #     '    allow:' \
+    #     '      - 127.0.0.0/8' \
+    #     '    passwordAuth: false' \
+    #     '    authPasswordRef: ""' \
+    #     '    publicHost: ""' \
+    #     '    disabledUsers: []' \
+    #     '    trustedProxyCidrs: []' \
+    #     '    tlsSites: []' \
+    #     '    adaptiveCompression: true' \
+    #     >> ${DSH_HOME}_bak/profiles/web/cordis.patch.yml \
+    # && dsh plugin --profile web add @goodandready/dsh-lanmode@0.8.13; \
     dsh plugin --profile web add dshmarket@1.66.7; \
     dsh plugin --profile web add github:aogg/DSH-better-sidebar#main; \
     dsh plugin --profile web add github:aogg/dsh-ssh-workspace#main; \
@@ -130,7 +131,7 @@ RUN printf '%s\n' '' \
     dsh plugin --profile web add dsh-opencode-connect; \
     cp -a ${DSH_HOME}_bak/. $DSH_HOME  \
     && rm -Rf ${DSH_HOME}_bak \
-    && dsh --profile web --dump-config | grep -E "dsh-lanmode|dshmarket|dsh-git-idea|dsh-better-sidebar|dsh-prompt-history|dsh-remote-auth|dsh-message-copy-enhance|dsh-genui|dsh-mnemon|dsh-context|dsh-im|dsh-ssh-workspace|dsh-resume-on-restart|dsh-opencode-connect" \
+    && dsh --profile web --dump-config | grep -E "dshmarket|dsh-git-idea|dsh-better-sidebar|dsh-prompt-history|dsh-remote-auth|dsh-message-copy-enhance|dsh-genui|dsh-mnemon|dsh-context|dsh-im|dsh-ssh-workspace|dsh-resume-on-restart|dsh-opencode-connect" \
     && mv $DSH_HOME ${DSH_HOME}_bak
 
 # mv必须最后
