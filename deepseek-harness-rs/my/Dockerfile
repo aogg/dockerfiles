@@ -86,21 +86,21 @@ RUN set -eux; \
     DSH_HOME=/root/.dsh_wk deepseek-harness-rs web --dump-config; \
     ok=0; \
     for i in 1 2 3 4 5 6; do \
-        if DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web add github:aogg/dsh-resume-on-restart#58049d62b02c2d06abf950369948277a9bd00ab7; then ok=1; break; fi; \
+        if DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web add github:aogg/dsh-resume-on-restart#master; then ok=1; break; fi; \
         echo "add dsh-resume-on-restart 第 ${i} 次失败，10 秒后重试"; \
         sleep 10; \
     done; \
     [ "${ok}" = 1 ]; \
     ok=0; \
     for i in 1 2 3 4 5 6; do \
-        if DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web add github:aogg/dsh-im#4dfd264b262ab817d5aac3484d12e21ed8f5e676; then ok=1; break; fi; \
+        if DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web add github:aogg/dsh-im#main; then ok=1; break; fi; \
         echo "add dsh-im 第 ${i} 次失败，10 秒后重试"; \
         sleep 10; \
     done; \
     [ "${ok}" = 1 ]; \
     ok=0; \
     for i in 1 2 3 4 5 6; do \
-        if DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web add github:aogg/dsh-ssh-workspace#054b11035bbd1e2c379d7e365d07880e2e31dbc8; then ok=1; break; fi; \
+        if DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web add github:aogg/dsh-ssh-workspace#main; then ok=1; break; fi; \
         echo "add dsh-ssh-workspace 第 ${i} 次失败，10 秒后重试"; \
         sleep 10; \
     done; \
@@ -174,7 +174,7 @@ RUN set -eux; \
     cp -a package.json cordis.patch.yml dist README.md LICENSE docs "$P"/; \
     test -f "$P/dist/client/client.js"; \
     [ "$(wc -c < "$P/dist/client/client.js")" -le 2097152 ]; \
-    register_plugin dsh-git-idea github:aogg/dsh-git-idea#1138650587efbee869b64d63c454c55e7685385a; \
+    register_plugin dsh-git-idea github:aogg/dsh-git-idea#main; \
     DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web list | grep dsh-git-idea; \
     \
     # ==================================
@@ -197,7 +197,7 @@ RUN set -eux; \
     cp -a lib/*.js lib/types "$P/lib/"; \
     test -f "$P/lib/client.js"; \
     [ "$(wc -c < "$P/lib/client.js")" -le 2097152 ]; \
-    register_plugin dsh-better-sidebar github:aogg/DSH-better-sidebar#955f7db27ced2b8e9bbf2707a0045ffa5c1ac041; \
+    register_plugin dsh-better-sidebar github:aogg/DSH-better-sidebar#main; \
     DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web list | grep dsh-better-sidebar; \
     \
     # ==================================
@@ -207,7 +207,7 @@ RUN set -eux; \
     cd /tmp/build/dsh-genui-a2ui; \
     git init -q; \
     git remote add origin https://github.com/aogg/dsh-genui-a2ui.git; \
-    fetch_commit . 097b17168dbd5ed7f1603f72c0c23a49ef3ae16e; \
+    fetch_commit . main; \
     git checkout -q --detach FETCH_HEAD; \
     npm ci --no-audit --no-fund; \
     npm run build; \
@@ -221,7 +221,7 @@ RUN set -eux; \
     # ---- 上游 4 个懒 chunk 在 node 版宿主下由整包静态服务兜底，rs 必须逐个声明
     # ---- 才能经 /plugins/external/<stem>/<name> 路由被客户端取到；纯增量，不改代码。
     node -e 'const fs=require("fs");const p="/root/.dsh_wk/profiles/web/node_modules/dsh-genui-a2ui/package.json";const m=JSON.parse(fs.readFileSync(p,"utf8"));m.dsh=m.dsh||{};m.dsh.client=m.dsh.client||{};m.dsh.client.assets={"client.runtime.js":"./lib/client.runtime.js","client.streaming.js":"./lib/client.streaming.js","client.echarts.js":"./lib/client.echarts.js","client.mermaid.js":"./lib/client.mermaid.js"};fs.writeFileSync(p,JSON.stringify(m,null,2)+"\n");console.log("dsh.client.assets declared for dsh-genui-a2ui");'; \
-    register_plugin dsh-genui-a2ui github:aogg/dsh-genui-a2ui#097b17168dbd5ed7f1603f72c0c23a49ef3ae16e; \
+    register_plugin dsh-genui-a2ui github:aogg/dsh-genui-a2ui#main; \
     DSH_HOME=/root/.dsh_wk deepseek-harness-rs plugin --profile web list | grep dsh-genui-a2ui; \
     \
     # ---- 手工布局收尾校验：plugin list 应已含全部 6 个（3 直装 + 3 手工）；
