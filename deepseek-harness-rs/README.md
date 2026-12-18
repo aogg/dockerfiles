@@ -62,7 +62,13 @@ docker exec deepseek-harness-rs \
 2. **BuildKit cache mount**：cargo 下载缓存（registry）与编译产物（target）以显式 id `dsh-rs-cargo-*` 跨构建持久化，cook 与 build 两阶段共享同一份缓存（显式 id 打通，默认按挂载路径区分会导致两阶段缓存不互通）
 3. **GitHub Actions gha 缓存**：workflow 用 `docker/setup-buildx-action`（gha 缓存后端必需 docker-container 驱动）+ `cache-from/cache-to: type=gha,mode=max`，把上面两层缓存远端持久化，每次 CI 构建直接复用
 
-编译加速已在 GitHub Actions 构建生效：首次构建为全量冷编译，之后 gha 缓存命中，仅重编自有代码。
+编译加速已在 GitHub Actions 构建生效。2026-12-18 首跑实测（GitHub 托管 runner，gha 缓存为空的冷编译），单 job 14 分 30 秒：
+
+- `:233ba78` 12 分 28 秒：全量冷编译，唯一一次
+- `:my` 1 分 38 秒：基于刚推送的原装镜像，只装插件
+- `:latest` 4 秒：与 `:233ba78` 同源码，缓存直接命中
+
+自第二次构建起，gha 缓存跨 run 生效：Cargo.lock 不变时依赖编译层整层命中，只重编自有代码。
 
 ## adockero/deepseek-harness-rs:my 镜像标签（预装 aogg 社区插件）
 
