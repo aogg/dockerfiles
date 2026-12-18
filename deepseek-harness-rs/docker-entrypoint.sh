@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -e
+
+echo "=============================================="
+echo " DeepSeek Harness Rust 启动"
+echo "=============================================="
+
+# ============================================================
+# 启动前清理凭据写锁 lock(锁)
+# 背景：rs 版 credentials-local 是 node 版 dsh-atomic-write 的同形移植，
+#       同样用 wx(独占创建标志) 建 <文件>.lock、内容为一行进程号 pid(进程号)。
+#       创建后、写进程号前被打断会留下 0 字节锁；空锁读不出进程号，
+#       抢占判定永远失败，凭据组件等满超时后抛错，服务起不来。
+# 为什么直接删、不判进程号：容器每次启动，进程号都从 1 重新开始，
+#       锁里记的旧进程号在新的一轮里没有意义；而且入口脚本执行到这里时
+#       服务还没启动，本容器内不可能有正在写凭据的进程。
+#       所以判据只有一条：文件存在就删。
+# ============================================================
+CRED_LOCK="${DSH_HOME:-/root/.dsh}/.credentials.yaml.lock"
+if [ -f "$CRED_LOCK" ]; then
+  echo "[dsh-rs-lock-clean] 发现上次运行残留的凭据写锁，删除: $CRED_LOCK"
+  rm -f "$CRED_LOCK"
+else
+  echo "[dsh-rs-lock-clean] 未发现凭据锁文件，跳过"
+fi
+
+# ============================================================
+# 模板播种：镜像构建期把定制好的 DSH_HOME 整体放在 ${DSH_HOME}_bak
+# （见 my/Dockerfile 的收尾 mv），容器首次启动、$DSH_HOME 为空或不存在时，
+# 把模板拷回 $DSH_HOME，让 profiles/web、已装插件、凭据目录结构就位。
+# 原装镜像没有 _bak 目录，自动跳过；$DSH_HOME 已有数据（VOLUME 已挂载）时不覆盖。
+# ============================================================
+DSH_REAL="${DSH_HOME:-/root/.dsh}"
+if [ -d "${DSH_REAL}_bak" ] && { [ ! -d "$DSH_REAL" ] || [ -z "$(ls -A "$DSH_REAL" 2>/dev/null)" ]; }; then
+  echo "[dsh-rs-seed] 首次启动，从模板 ${DSH_REAL}_bak 播种 $DSH_REAL"
+  mkdir -p "$DSH_REAL"
+  cp -a "${DSH_REAL}_bak/." "$DSH_REAL/"
+  ls -al "$DSH_REAL/profiles/web" 2>/dev/null || true
+else
+  echo "[dsh-rs-seed] 无需播种（无模板或 $DSH_REAL 已有数据）"
+fi
+
+# ============================================================
+# 执行初始化脚本目录：$DSH_HOME/docker-entrypoint-init-sh/*.sh
+# 目录不存在时跳过；脚本按文件名顺序执行；任一脚本失败即终止启动（受 set -e 影响）
+# ============================================================
+if [ -d "$DSH_REAL/docker-entrypoint-init-sh" ]; then
+  shopt -s nullglob
+  for f in "$DSH_REAL"/docker-entrypoint-init-sh/*.sh; do
+    echo "执行初始化脚本: $f"
+    bash "$f"
+  done
+else
+  echo "未发现初始化脚本目录: $DSH_REAL/docker-entrypoint-init-sh，跳过"
+fi
+
+echo "启动 web 服务"
+# rs 的 web 子命令只接受 --host/--port 两个参数：
+#   --host 仅接受 127.0.0.1 / 0.0.0.0（0.0.0.0 官方允许，只打 WARNING），
+#   --port 0-65535。不存在 --no-open/--trusted-host，绝不能拼其他参数，
+#   否则 CLI 直接拒绝启动。默认 0.0.0.0 对容器外暴露；
+#   要收紧到本机可用 docker run -e DSH_HOST=127.0.0.1 覆盖。
+# "$@" 透传 docker run 末尾的额外参数（可再挂 web 的合法参数）。
+exec deepseek-harness-rs web --host "${DSH_HOST:-0.0.0.0}" --port "${DSH_PORT:-3080}" "$@"

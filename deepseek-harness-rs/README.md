@@ -1,0 +1,105 @@
+# DeepSeek Harness Rust（deepseek-harness-rs）Docker 镜像
+
+基于 [aogg/deepseek-harness-rs](https://github.com/aogg/deepseek-harness-rs)（[qiu7824/deepseek-harness-rs](https://github.com/qiu7824/deepseek-harness-rs) 官方仓库的 aogg fork，fork 不带 tag，源码引用一律用 commit SHA）源码编译的 Docker 镜像。
+
+与 node 版 [deepseek-harness](../deepseek-harness/) 的差异：
+
+- rust 实现的 Harness，web 入口 `deepseek-harness-rs web --host <h> --port <p>`；`--host` 官方直接接受 `0.0.0.0`（只打 WARNING），不需要 node 版的 profile 配置层覆盖
+- 插件体系目前只装「纯 Web 客户端插件」（`dsh.client.platform=web`），且安装只认 `github:owner/repo#<40位commit>`（npm 包 / 本地目录一律拒绝）
+- 会话内执行命令使用 bubblewrap 沙箱；代码检索优先使用 `<exe目录>/runtime/search/rg`（镜像已放钉版 musl rg 15.2.0，apt ripgrep 作 PATH 兜底）
+
+## adockero/deepseek-harness-rs:233ba78 镜像标签（源码编译原装）
+
+- `adockero/deepseek-harness-rs:233ba78` - 从 fork 源码 commit `233ba78`（= `233ba78ad437f2293a1ff590ca513e5087a07ad4`，上游 main HEAD，2026-10-19）编译的原装镜像（rust:1.97 + cargo-chef 编译 + debian:trixie-slim 运行）
+- 换源码版本 = 改 Dockerfile 里 `ARGS_DSH_RS_REF`（40 位全 SHA）与 workflow 的 tags/build-args，tag 名用短哈希
+
+### 快速开始
+
+```bash
+docker run -d --name deepseek-harness-rs \
+  -v /data/dsh-rs:/root/.dsh \
+  -p 3080:3080 \
+  adockero/deepseek-harness-rs:233ba78
+```
+
+浏览器打开 `http://<宿主机IP>:3080`。
+
+### 环境变量
+
+| 环境变量 | 默认值 | 说明 |
+|---------|-------|------|
+| `DSH_PORT` | `3080` | web 监听端口，`--port` 参数（0-65535） |
+| `DSH_HOST` | `0.0.0.0` | web 监听地址，`--host` 参数；只接受 `127.0.0.1` / `0.0.0.0`，要收紧到本机传 `DSH_HOST=127.0.0.1` |
+| `DSH_HOME` | `/root/.dsh` | 数据目录（profiles、插件、凭据、会话都在这），一般不改 |
+
+### 插件管理
+
+rs 版插件安装器自带 git clone（容器内已装 git），直接在容器里执行：
+
+```bash
+docker exec deepseek-harness-rs \
+  deepseek-harness-rs plugin --profile web add github:aogg/dsh-resume-on-restart#58049d62b02c2d06abf950369948277a9bd00ab7
+
+docker exec deepseek-harness-rs \
+  deepseek-harness-rs plugin --profile web list
+```
+
+- 安装格式固定 `github:owner/repo#<40位commit>`，必须是完整 40 位 commit SHA
+- 只装纯 Web 客户端插件：仓库 `package.json` 需声明 `dsh.client.platform=web` 与 `exports["./client"]`，client bundle 不得超过 2 MiB
+
+### 注意事项
+
+- 无鉴权纯 HTTP：web 服务没有登录/密码机制，务必只在可信内网使用，公网暴露请自行加反向代理认证
+- 数据持久化：镜像声明了 `VOLUME /root/.dsh`，profiles/web、已装插件（`profiles/web/node_modules`）、凭据（`.credentials.yaml`）、会话历史全部落在该目录，升级/重建容器只要挂同一个卷数据就在
+- 内置 8 个插件（dsh-artifacts / dsh-auto-review / dsh-better-sidebar / dsh-context-jump / dsh-schedule / dsh-sidebar-workbench-suite / dsh-time-context / dsh-voice-input）会在启动时自动同步进 profile，无需手动安装
+- 会话内执行命令依赖 bubblewrap，镜像已内置；代码检索用钉版 rg 15.2.0（musl 静态）
+
+### 编译加速（本镜像构建的三层缓存机制）
+
+镜像构建是大工程（Cargo.lock 锁定 877 个包，Linux 侧参与编译约 750-800 个 crate），已做三层缓存：
+
+1. **cargo-chef 依赖分层**：依赖清单（recipe.json，只随 Cargo.lock 变化）单独成层，`cook` 层把 dsh-host-cli 闭包内的全部依赖预编译掉；Cargo.lock 不变时该层直接缓存命中，源码改动只重编译自有 crate。`cook -p dsh-host-cli` 已实测可正确限定编译范围（编译列表无任何 GTK4 系依赖）
+2. **BuildKit cache mount**：cargo 下载缓存（registry）与编译产物（target）以显式 id `dsh-rs-cargo-*` 跨构建持久化，cook 与 build 两阶段共享同一份缓存（显式 id 打通，默认按挂载路径区分会导致两阶段缓存不互通）
+3. **GitHub Actions gha 缓存**：workflow 用 `docker/setup-buildx-action`（gha 缓存后端必需 docker-container 驱动）+ `cache-from/cache-to: type=gha,mode=max`，把上面两层缓存远端持久化，每次 CI 构建直接复用
+
+编译加速已在 GitHub Actions 构建生效：首次构建为全量冷编译，之后 gha 缓存命中，仅重编自有代码。
+
+## adockero/deepseek-harness-rs:my 镜像标签（预装 aogg 社区插件）
+
+- `adockero/deepseek-harness-rs:my` - 在原装镜像之上预装 6 个 aogg 社区插件（构建期固定 commit；3 个直接安装 + 3 个构建后布局）
+
+预装插件（3 个直接安装 + 3 个构建后布局）：
+
+| 插件 | 仓库 commit | 说明 |
+|------|------------|------|
+| dsh-resume-on-restart | `aogg/dsh-resume-on-restart#58049d62b02c2d06abf950369948277a9bd00ab7` | 工作区空闲时自动激活会话 |
+| dsh-im | `aogg/dsh-im#4dfd264b262ab817d5aac3484d12e21ed8f5e676` | IM 即时通讯 |
+| dsh-ssh-workspace | `aogg/dsh-ssh-workspace#054b11035bbd1e2c379d7e365d07880e2e31dbc8` | 远程 SSH 工作区 |
+| dsh-git-idea | `aogg/dsh-git-idea#1138650587efbee869b64d63c454c55e7685385a` | IDEA 风格 git 面板（构建期出 dist/ 再布局） |
+| dsh-better-sidebar | `aogg/DSH-better-sidebar#955f7db27ced2b8e9bbf2707a0045ffa5c1ac041` | 增强侧边栏（构建期出 lib/ 再布局） |
+| dsh-genui-a2ui | `aogg/dsh-genui-a2ui#097b17168dbd5ed7f1603f72c0c23a49ef3ae16e` | Google A2UI 生成式界面（构建期出 lib/ 再布局） |
+
+### 快速开始
+
+```bash
+docker run -d --name deepseek-harness-rs-my \
+  -v /data/dsh-rs-my:/root/.dsh \
+  -p 3080:3080 \
+  adockero/deepseek-harness-rs:my
+```
+
+环境变量与原装标签完全一致（见上表）。
+
+### 注意事项
+
+- 预装插件在镜像构建期完成（模板放在 `/root/.dsh_bak`，容器首次启动播种到 `/root/.dsh`），换插件版本需要重建镜像（改 my/Dockerfile 里的 commit）
+- 容器运行后仍可用 `deepseek-harness-rs plugin --profile web add github:...` 追加其他插件，追加的数据进挂载卷，与镜像预装互不影响
+- aogg 插件均为纯 Web 客户端插件；其中 dsh-better-sidebar 的懒加载 chunk（编辑器/mermaid 等）上游走插件 host 侧路由，rs 运行时不执行 host 侧代码，该部分功能不可用，属上游与 rust 版的兼容边界
+- 无鉴权纯 HTTP、数据持久化等同原装标签
+
+## 相关链接
+
+- [aogg/deepseek-harness-rs（本镜像源码 fork）](https://github.com/aogg/deepseek-harness-rs)
+- [qiu7824/deepseek-harness-rs（上游官方仓库）](https://github.com/qiu7824/deepseek-harness-rs)
+- [node 版 deepseek-harness 镜像](../deepseek-harness/README.md)
+- [aogg 插件仓库](https://github.com/aogg)
