@@ -2,17 +2,24 @@
 # ============================================================
 # DeepSeek Harness Rust（deepseek-harness-rs）——源码编译原装镜像
 # 基于 https://github.com/aogg/deepseek-harness-rs （qiu7824 官方仓库的 aogg fork，
-# fork 不带 tag，源码引用一律用 commit SHA）源码自行编译，
+# fork 不带 tag，默认用 main 分支，也兼容 40 位 commit SHA / 官方 tag）源码自行编译；
+# Web 前端（web/dist）与内置 8 插件（plugins）已拆分到独立 JS 资产仓库
+# https://github.com/aogg/deepseek-harness-rs-js （同样不带 tag，默认 main 分支，
+# 也兼容 commit SHA），本镜像在独立 js 阶段一并拉取，按 JS_ROOT 目录约定放在
+# /opt/dsh 下（与可执行文件邻接，dsh web 默认即可发现）；
+# 主 Rust 仓库仍提供编译产物 dsh 与 config/agent-presets。
 # 与 node 版 deepseek-harness 的差异：
 #   - web 入口为 `deepseek-harness-rs web --host <h> --port <p>`，
 #     --host 官方就接受 0.0.0.0（只打 WARNING），不需要 node 版那套
 #     cordis.patch.yml 配置层覆盖，也就没有 webserver patch 文件
 #   - rs 目前只装「纯 Web 客户端插件」（dsh.client.platform=web），
-#     插件安装只认 github:owner/repo#<40位commit>
+#     插件安装只认 github:owner/repo#<40位commit>，内置 8 插件随 JS 仓库分发
 # 编译加速（BuildKit，# syntax 指令必须在文件第一行、任何注释之前）：
 #   - cargo-chef 分层：依赖清单（recipe）单独成层，Cargo.lock 不变时
 #     「依赖编译」整层缓存命中，源码改动只重编译自有 crate
 #   - RUN --mount=type=cache：cargo 下载缓存与 target 编译产物跨构建持久化
+#   - JS 仓库单独成阶段（js）：只随 ARGS_DSH_JS_REPO/ARGS_DSH_JS_REF 变化重新拉取，
+#     不触发 Rust 依赖编译层失效（主仓与 JS 仓缓存互不影响）
 # ============================================================
 
 # ---------- 阶段一：chef，装 cargo-chef 与统一工具链 ----------
@@ -62,17 +69,19 @@ RUN set -eux; \
 FROM chef AS planner
 
 ARG ARGS_DSH_RS_REPO=https://github.com/aogg/deepseek-harness-rs.git
-# 钉住源码 commit（40 位全 SHA；fork 不带 tag，也兼容传分支名/官方 tag）
-ARG ARGS_DSH_RS_REF=233ba78ad437f2293a1ff590ca513e5087a07ad4
+# 源码 ref 默认 main 分支（fork 不带 tag，也兼容钉 40 位 commit SHA / 官方 tag）
+ARG ARGS_DSH_RS_REF=main
 
-# 通用源码获取（兼容 commit SHA / 分支名 / tag）：
+# 通用源码获取（兼容分支名 / commit SHA / tag）：
 # GitHub 支持 fetch by sha；fork 不带 tag，--branch 克隆法不可用。
-# --depth 1 拿到的 commit 树里 web/dist、config/agent-presets、release/plugins 齐全。
+# --depth 1 拿到的 commit 树里 config/agent-presets 齐全；
+# web/dist、release/plugins 虽仍在主仓但已冻结，JS 资产改由独立 js 阶段从 JS 仓库获取。
 # 网络健壮性（宿主机实测踩坑定稿）：
 #   - git 的 HTTP/2 偶发 "Error in the HTTP2 framing layer"，固定降到 HTTP/1.1；
 #   - 跨境代理对 git CONNECT 隧道间歇掐断（"Proxy CONNECT aborted"），
 #     重试升到 6 次、间隔 10 秒，跨过抖动窗口；
-#   - 全流程只在这里 fetch 这一次，builder 阶段直接 COPY 本阶段产物（见下）。
+#   - 全流程里 Rust 主仓只在这里 fetch 这一次，builder 阶段直接 COPY 本阶段产物（见下）；
+#     JS 资产仓在独立 js 阶段 fetch 一次（见下）。
 RUN set -eux; \
     git config --global http.version HTTP/1.1; \
     git init /src/dsh-rs; \
@@ -94,7 +103,7 @@ RUN cargo chef prepare --recipe-path /recipe.json
 FROM chef AS builder
 
 ARG ARGS_DSH_RS_REPO=https://github.com/aogg/deepseek-harness-rs.git
-ARG ARGS_DSH_RS_REF=233ba78ad437f2293a1ff590ca513e5087a07ad4
+ARG ARGS_DSH_RS_REF=main
 
 WORKDIR /build
 
@@ -143,19 +152,45 @@ RUN --mount=type=cache,id=dsh-rs-cargo-registry,target=/usr/local/cargo/registry
  && mkdir -p /buildout \
  && cp target/release/dsh /buildout/dsh
 
-# 网页前端成品（web/dist）、智能体预设（config/agent-presets）、
-# 内置 8 个插件（release/plugins）都是仓库里 git 跟踪的现成文件，
-# 直接 COPY 即可——rs 仓库里的 vite 构建跑不通，绝不要试图自己构建前端。
+# 智能体预设（config/agent-presets）仍是主 Rust 仓库里 git 跟踪的现成文件，直接 COPY；
+# 网页前端成品（web/dist）与内置 8 个插件（plugins）已拆到独立 JS 资产仓库，
+# 由下面独立的 js 阶段拉取现成文件、在 final 阶段直接 COPY——
+# rs 仓库里的 vite 构建跑不通，绝不要试图自己构建前端。
 
+# ---------- 阶段四：js，独立拉取 JS 资产仓库（开发即运行布局） ----------
+# JS_ROOT 目录约定（来自 https://github.com/aogg/deepseek-harness-rs-js）：
+#   web/dist/index.html、web/dist/plugins/manifest.json、web/dist/plugins/*.js、
+#   web/dist/assets/*、plugins/<pkg>/package.json + lib/client.js
+# 与主仓同样用 fetch --depth 1 + checkout --detach FETCH_HEAD，兼容分支名 / commit SHA；
+# 独立阶段保证只换 JS ref 时 Rust 的 recipe/cook/build 层全命中，反之亦然。
+FROM chef AS js
 
-# ---------- 阶段二：final，运行时镜像 ----------
+ARG ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
+# fork 不带 tag，默认 main 分支，也兼容钉 40 位 commit SHA
+ARG ARGS_DSH_JS_REF=main
+
+RUN set -eux; \
+    git config --global http.version HTTP/1.1; \
+    git init /src/dsh-js; \
+    git -C /src/dsh-js remote add origin "${ARGS_DSH_JS_REPO}"; \
+    ok=0; \
+    for i in 1 2 3 4 5 6; do \
+        if GIT_TERMINAL_PROMPT=0 git -C /src/dsh-js fetch --depth 1 origin "${ARGS_DSH_JS_REF}"; then ok=1; break; fi; \
+        echo "fetch JS 第 ${i} 次失败，10 秒后重试"; \
+        sleep 10; \
+    done; \
+    [ "${ok}" = 1 ]; \
+    git -C /src/dsh-js checkout --detach FETCH_HEAD
+
+# ---------- 阶段五：final，运行时镜像 ----------
 FROM debian:trixie-slim
 
 ENV DSH_HOME=/root/.dsh \
     DSH_PORT=3080 \
     PATH="/opt/dsh:${PATH}"
 
-ARG ARGS_DSH_RS_REF=233ba78ad437f2293a1ff590ca513e5087a07ad4
+# 打包元信息用的主仓 ref（JS 仓 ref 由上面的 js 阶段消费，不进运行时环境）
+ARG ARGS_DSH_RS_REF=main
 
 # 运行时依赖：
 # - git                ：`plugin add github:owner/repo#<commit>` 内部就是 git clone/fetch（rs 安装器自实现）
@@ -178,16 +213,19 @@ RUN apt-get update \
 COPY --from=builder /buildout/dsh /opt/dsh/deepseek-harness-rs
 RUN chmod +x /opt/dsh/deepseek-harness-rs
 
-# 网页前端成品：rs 的 web 入口从这里 serve（源码约定 <exe 同目录>/web/dist）
-COPY --from=builder /src/dsh-rs/web/dist /opt/dsh/web/dist
+# 网页前端成品：来自独立 JS 仓库的 web/dist，放到可执行文件邻接目录 /opt/dsh/web/dist。
+# 与下面的 /opt/dsh/plugins 共同构成 JS_ROOT=/opt/dsh（默认即 <exe 同目录>），
+# dsh web 无需额外的 --js-dir / DSH_JS_DIR 即可发现 JS 资产。
+COPY --from=js /src/dsh-js/web/dist /opt/dsh/web/dist
 
 # 智能体预设：5 个预设（源码约定 <exe 同目录>/config/agent-presets）
 COPY --from=builder /src/dsh-rs/config/agent-presets /opt/dsh/config/agent-presets
 
-# 内置 8 插件：dsh-artifacts / dsh-auto-review / dsh-better-sidebar / dsh-context-jump /
+# 内置 8 插件（来自独立 JS 仓库的 JS_ROOT/plugins，不再是主仓的 release/plugins）：
+# dsh-artifacts / dsh-auto-review / dsh-better-sidebar / dsh-context-jump /
 # dsh-schedule / dsh-sidebar-workbench-suite / dsh-time-context / dsh-voice-input
 # rs 启动时 materialize_bundled 会把它们同步进 profile 的 node_modules
-COPY --from=builder /src/dsh-rs/release/plugins /opt/dsh/plugins
+COPY --from=js /src/dsh-js/plugins /opt/dsh/plugins
 
 # 钉版 rg：官方 release 用 musl 静态链接的 15.2.0（无任何 so 依赖，不怕 glibc 版本）。
 # rs 找 rg 的第一优先路径是 <exe目录>/runtime/search/rg，即 /opt/dsh/runtime/search/rg，
@@ -204,8 +242,9 @@ RUN mkdir -p /opt/dsh/runtime/search; \
     || echo "[rg] github release 下载失败，继续用 apt 的 ripgrep（PATH 兜底，功能兼容）"
 
 # 打包元信息（release 根目录的大写 PACKAGE.json 同款字段；故意小写不作为 node anchor）。
-# version 用源码 ref 的前 7 位短哈希（cut 而非 bash 子串切片，RUN 的默认 shell 是 dash），
-# 与镜像 tag（短哈希）一一对应。
+# version 用源码 ref 的前 7 位（cut 而非 bash 子串切片，RUN 的默认 shell 是 dash）：
+# 传 40 位 commit SHA 时即 7 位短哈希、与镜像 tag 一一对应；传 main 分支时即 "main"、
+# 对应 latest 标签。
 RUN printf '%s\n' \
         '{' \
         '  "name": "deepseek-harness-rs",' \
