@@ -12,18 +12,20 @@
 ## adockero/deepseek-harness-rs:233ba78 镜像标签（源码编译原装）
 
 - `adockero/deepseek-harness-rs:233ba78` - 从 fork 源码 commit `233ba78`（= `233ba78ad437f2293a1ff590ca513e5087a07ad4`，历史上游 main HEAD，2026-10-19）编译的原装镜像（rust:1.97 + cargo-chef 编译 + debian:trixie-slim 运行）
-- `adockero/deepseek-harness-rs:latest` - 默认从主仓 `main` 分支编译 `dsh` 二进制、取 `config/agent-presets`，并从 JS 仓 `main` 分支拉取 `web/dist` 与内置 8 插件
-- 换源码版本 = 改 Dockerfile 里 `ARGS_DSH_RS_REF` / `ARGS_DSH_JS_REF`（分支名或 40 位全 SHA）与 workflow 的 tags/build-args；按 SHA 构建时 tag 名用短哈希
+- `adockero/deepseek-harness-rs:latest` - 默认在构建时把主仓 `main` 与 JS 仓 `main` 解析为当次最新 commit 再构建：编译 `dsh` 二进制、取 `config/agent-presets`，并从 JS 仓拉取 `web/dist` 与内置 8 插件
+- 换源码版本 = 改 Dockerfile 里 `ARGS_DSH_RS_REF` / `ARGS_DSH_JS_REF`（分支名或 40 位全 SHA）与 workflow 的 tags/build-args；按 SHA 构建时 tag 名用短哈希。workflow 会先把 `main` 分支解析成 40 位 commit SHA 再传给 `ARGS_DSH_RS_REF` / `ARGS_DSH_JS_REF`（本地手工构建可继续直接传 `main` 或 SHA）；GHA 缓存 scope 为 `deepseek-harness-rs`，首次切换 scope 或修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟
 
 ### 构建参数（build-args）
 
 | 构建参数 | 默认值 | 说明 |
 |---------|-------|------|
 | `ARGS_DSH_RS_REPO` | `https://github.com/aogg/deepseek-harness-rs.git` | 主 Rust 仓库，提供 `dsh` 二进制与 `config/agent-presets` |
-| `ARGS_DSH_RS_REF` | `main` | 主 Rust 仓库 ref（分支名 / commit SHA / tag） |
+| `ARGS_DSH_RS_REF` | `main` | 主 Rust 仓库 ref（分支名 / commit SHA / tag）；workflow 会先把 `main` 解析为 40 位 commit SHA 再传入，本地手工构建可直接传 `main` 或 SHA |
 | `ARGS_DSH_JS_REPO` | `https://github.com/aogg/deepseek-harness-rs-js.git` | 独立 JS 资产仓库，提供 `JS_ROOT` 布局的 `web/dist` 与 `plugins` |
-| `ARGS_DSH_JS_REF` | `main` | JS 仓库 ref；该仓库无 tag，请用分支名或 commit SHA |
+| `ARGS_DSH_JS_REF` | `main` | JS 仓库 ref；该仓库无 tag，请用分支名或 commit SHA；workflow 同样先解析 `main` 为 40 位 commit SHA 再传入 |
 | `ARGS_CARGO_JOBS` | `4` | cargo 并行作业数（默认对齐 GitHub Actions 4 核） |
+
+GHA 缓存 scope 固定为 `deepseek-harness-rs`：首次切换 scope 或修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟。
 
 换 JS 仓库或版本（例如钉 JS 仓 commit SHA）示例：
 
@@ -47,6 +49,17 @@ docker run -d --name deepseek-harness-rs \
 ```
 
 浏览器打开 `http://<宿主机IP>:3080`。
+
+### docker run 参数
+
+| 参数 | 是否必需 | 说明 |
+|------|---------|------|
+| `-p <宿主机端口>:3080` | 是 | 把容器内 web 端口映射到宿主机；容器内监听端口默认 3080，可配合 `-e DSH_PORT` 调整，常写 `-p 3080:3080` |
+| `-v <宿主机目录>:/root/.dsh` | 建议 | 挂载数据卷，持久化 profiles、已装插件、凭据、会话历史；不挂载则容器重建后数据丢失 |
+| `-e DSH_PORT=<端口>` | 否 | 容器内 web 监听端口，默认 `3080`，对应 `--port` 参数（0-65535） |
+| `-e DSH_HOST=<地址>` | 否 | 容器内 web 监听地址，默认 `0.0.0.0`，对应 `--host` 参数；只接受 `127.0.0.1` / `0.0.0.0` |
+| `-e DSH_HOME=<目录>` | 否 | 容器内数据目录，默认 `/root/.dsh`，一般不改；改后 `-v` 挂载路径要同步改 |
+| `-e DSH_JS_DIR=<目录>` | 否 | 临时替换前端/插件目录，目录需满足 `JS_ROOT` 布局 |
 
 ### 环境变量
 
@@ -83,16 +96,20 @@ docker exec deepseek-harness-rs \
 镜像构建是大工程（Cargo.lock 锁定 877 个包，Linux 侧参与编译约 750-800 个 crate），已做三层缓存：
 
 1. **cargo-chef 依赖分层**：依赖清单（recipe.json，只随 Cargo.lock 变化）单独成层，`cook` 层把 dsh-host-cli 闭包内的全部依赖预编译掉；Cargo.lock 不变时该层直接缓存命中，源码改动只重编译自有 crate。`cook -p dsh-host-cli` 已实测可正确限定编译范围（编译列表无任何 GTK4 系依赖）
-2. **BuildKit cache mount**：cargo 下载缓存（registry）与编译产物（target）以显式 id `dsh-rs-cargo-*` 跨构建持久化，cook 与 build 两阶段共享同一份缓存（显式 id 打通，默认按挂载路径区分会导致两阶段缓存不互通）
-3. **GitHub Actions gha 缓存**：workflow 用 `docker/setup-buildx-action`（gha 缓存后端必需 docker-container 驱动）+ `cache-from/cache-to: type=gha,mode=max`，把上面两层缓存远端持久化，每次 CI 构建直接复用
+2. **BuildKit cache mount + 镜像层 target**：cargo 下载缓存（registry）用显式 id `dsh-rs-cargo-registry` 的 cache mount 跨构建持久化（实测 crates.io 下载约 3 秒）；target 编译产物改为放镜像层（`ENV CARGO_TARGET_DIR=/build/target`，不再用 cache mount，因为 cache mount 内容不进镜像层、`cache-to: type=gha` 导不出去），cook 与 build 共用该目录，cook 命中的依赖产物可在 build 阶段复用
+3. **GitHub Actions gha 缓存**：workflow 用 `docker/setup-buildx-action`（gha 缓存后端必需 docker-container 驱动）+ 显式 `cache-from/cache-to: type=gha,mode=max,scope=deepseek-harness-rs`，把上面两层缓存远端持久化，每次 CI 构建直接复用。latest 步骤会先把主仓与 JS 仓的 `main` 解析成 40 位 commit SHA 再传 `build-args`：源码变了缓存键必变会重新拉取，源码没变则复用缓存，避免 BuildKit 把 `fetch origin main` 缓存命中而跳过拉取导致用到旧源码
 
-编译加速已在 GitHub Actions 构建生效。2026-12-18 首跑实测（GitHub 托管 runner，gha 缓存为空的冷编译），单 job 14 分 30 秒：
+2026-12-18 首跑实测（GitHub 托管 runner，gha 缓存为空的冷编译），单 job 14 分 30 秒：
 
 - `:233ba78` 12 分 28 秒：全量冷编译，唯一一次
 - `:my` 1 分 38 秒：基于刚推送的原装镜像，只装插件
 - `:latest` 4 秒：与 `:233ba78` 同源码，缓存直接命中
 
-自第二次构建起，gha 缓存跨 run 生效：Cargo.lock 不变时依赖编译层整层命中，只重编自有代码。
+2026-12-22 第二次运行（提交 `bce1a21`，`:latest` 单次构建，约 11 分 50 秒）核对结论：当时 target 仍在 cache mount 里，跨 run 会丢，实际只命中了 chef 基础环境层，`cargo chef cook` 与 `cargo build` 都重新执行；本次已按上述改为 target 放镜像层并使用独立 scope。
+
+改完后第一次运行（改 Dockerfile/换 scope）为冷缓存，预计 12–13 分钟；同一源码重跑（workflow_dispatch / 重跑）planner、js、cook、build、apt、COPY 应全部 `CACHED`，只剩导出与推送，约 1–2 分钟；上游 main 只改业务源码、依赖没变时 `cook` 层 `CACHED`，`build` 只重编自有 140 个 crate（约 7–8 分钟），不再重编第三方依赖。
+
+验证方式：看 Actions 日志里 `builder` 阶段的 `cargo chef cook` 是否显示 `CACHED`；看 `cargo build` 的 `Compiling` 列表是否只剩 `dsh-*` / `cordis` 这类自有 crate（没有 `proc-macro2`、`serde` 等第三方 crate）。
 
 ## adockero/deepseek-harness-rs:my 镜像标签（预装 aogg 社区插件）
 
@@ -119,6 +136,17 @@ docker run -d --name deepseek-harness-rs-my \
 ```
 
 环境变量与原装标签完全一致（见上表）。
+
+### docker run 参数
+
+| 参数 | 是否必需 | 说明 |
+|------|---------|------|
+| `-p <宿主机端口>:3080` | 是 | 把容器内 web 端口映射到宿主机，常写 `-p 3080:3080`；容器内监听端口可由 `-e DSH_PORT` 调整 |
+| `-v <宿主机目录>:/root/.dsh` | 建议 | 挂载数据卷，持久化 profiles、已装插件、凭据、会话历史；不挂载则容器重建后数据丢失 |
+| `-e DSH_PORT=<端口>` | 否 | 容器内 web 监听端口，默认 `3080` |
+| `-e DSH_HOST=<地址>` | 否 | 容器内 web 监听地址，默认 `0.0.0.0`；只接受 `127.0.0.1` / `0.0.0.0` |
+| `-e DSH_HOME=<目录>` | 否 | 容器内数据目录，默认 `/root/.dsh`，一般不改 |
+| `-e DSH_JS_DIR=<目录>` | 否 | 临时替换前端/插件目录，目录需满足 `JS_ROOT` 布局 |
 
 ### 注意事项
 

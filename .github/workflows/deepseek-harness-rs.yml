@@ -38,6 +38,8 @@ jobs:
 #   1) 原装构建的 tags（按 SHA 构建时用源码 commit 短哈希；按 main 分支构建则打 latest）
 #   2) 原装与 latest 构建的 build-args ARGS_DSH_RS_REF / ARGS_DSH_JS_REF
 #      （主仓与 JS 仓均用分支名 main；钉版时传 40 位全 SHA；JS 仓不带 tag）
+#      latest 步骤的 ARGS_DSH_RS_REF / ARGS_DSH_JS_REF 已由下面的「解析源码分支为 commit SHA」
+#      步骤自动生成（steps.refs.outputs.rs_sha / js_sha），手工改版时只需改该步骤里的分支名
 #   3) my 构建的 build-args ARGS_FROM（短哈希，与原装 tags 一致）
 
     # - name: 构建镜像  adockero/deepseek-harness-rs:233ba78
@@ -59,8 +61,9 @@ jobs:
     #       ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
     #       ARGS_DSH_JS_REF=main
     #     # gha 缓存：读上次构建的依赖编译层，Cargo.lock 不变时 cook 层直接命中
-    #     cache-from: type=gha
-    #     cache-to: type=gha,mode=max
+    #     # 显式 scope：与 latest 共用 deepseek-harness-rs（与其他 workflow 隔离）
+    #     cache-from: type=gha,scope=deepseek-harness-rs
+    #     cache-to: type=gha,mode=max,scope=deepseek-harness-rs
     #     #   APK_ARG=rsync
     #     # Adds labels with git repository information to the built image
     #     labels: true    
@@ -80,14 +83,25 @@ jobs:
     #     # 构建参数：my 基于 233ba78（与上面原装 tags 一致）
     #     build-args: ARGS_FROM=233ba78
     #     # gha 缓存：my 基于刚推送的原装镜像，自身层主要是插件安装
-    #     cache-from: type=gha
-    #     cache-to: type=gha,mode=max
+    #     # 显式 scope：统一为 deepseek-harness-rs（与其他 workflow 隔离）
+    #     cache-from: type=gha,scope=deepseek-harness-rs
+    #     cache-to: type=gha,mode=max,scope=deepseek-harness-rs
     #     #   APK_ARG=rsync
     #     # Adds labels with git repository information to the built image
     #     labels: true
 
 
 # ##########  latest  ###########################
+
+    # 把 main 分支解析成 40 位 commit SHA 再传给 build-args：
+    # BuildKit 的 RUN 缓存键是展开后的命令。若直接传 main，第二次构建会把
+    # 上次 `git fetch ... main` 视为缓存命中而跳过拉取，latest 会继续用旧源码；
+    # 传 SHA 后：源码变了缓存键必变（会重新拉取），源码没变则复用缓存。
+    - name: 解析源码分支为 commit SHA
+      id: refs
+      run: |
+        echo "rs_sha=$(git ls-remote https://github.com/aogg/deepseek-harness-rs.git refs/heads/main | cut -f1)" >> "$GITHUB_OUTPUT"
+        echo "js_sha=$(git ls-remote https://github.com/aogg/deepseek-harness-rs-js.git refs/heads/main | cut -f1)" >> "$GITHUB_OUTPUT"
 
     - name: 构建镜像  adockero/deepseek-harness-rs
       uses: docker/build-push-action@v3
@@ -101,14 +115,16 @@ jobs:
         # Always attempt to pull a newer version of the image
         pull: true
         push: true
-        # 构建参数：latest 直接按主仓与 JS 仓的 main 分支构建（不传则用 Dockerfile 内同样的默认值）
+        # 构建参数：latest 按解析出的主仓与 JS 仓 main 当次 commit SHA 构建
+        # （本地手动构建仍可直接传 main，使用 Dockerfile 内默认值）
         build-args: |
-          ARGS_DSH_RS_REF=main
+          ARGS_DSH_RS_REF=${{ steps.refs.outputs.rs_sha }}
           ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
-          ARGS_DSH_JS_REF=main
-        # gha 缓存：与原装构建同源码，依赖层直接命中
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+          ARGS_DSH_JS_REF=${{ steps.refs.outputs.js_sha }}
+        # gha 缓存：与原装构建共用 scope=deepseek-harness-rs，依赖层直接命中
+        # 显式 scope：与其他 workflow 隔离，避免共用默认 scope 互相顶掉
+        cache-from: type=gha,scope=deepseek-harness-rs
+        cache-to: type=gha,mode=max,scope=deepseek-harness-rs
         #   APK_ARG=rsync
         # Adds labels with git repository information to the built image
         labels: true 

@@ -17,7 +17,10 @@
 # 编译加速（BuildKit，# syntax 指令必须在文件第一行、任何注释之前）：
 #   - cargo-chef 分层：依赖清单（recipe）单独成层，Cargo.lock 不变时
 #     「依赖编译」整层缓存命中，源码改动只重编译自有 crate
-#   - RUN --mount=type=cache：cargo 下载缓存与 target 编译产物跨构建持久化
+#   - RUN --mount=type=cache：cargo 下载缓存（registry）用 cache mount 跨构建持久化
+#     （本次实测 crates.io 下载约 3 秒）；target 编译产物改放镜像层（不用 cache mount），
+#     这样 cache-to: type=gha 才能导出、下次构建才能从缓存恢复，
+#     让 cook 命中且源码未变时依赖产物可复用
 #   - JS 仓库单独成阶段（js）：只随 ARGS_DSH_JS_REPO/ARGS_DSH_JS_REF 变化重新拉取，
 #     不触发 Rust 依赖编译层失效（主仓与 JS 仓缓存互不影响）
 # ============================================================
@@ -70,6 +73,8 @@ FROM chef AS planner
 
 ARG ARGS_DSH_RS_REPO=https://github.com/aogg/deepseek-harness-rs.git
 # 源码 ref 默认 main 分支（fork 不带 tag，也兼容钉 40 位 commit SHA / 官方 tag）
+# 工作流会先把 main 解析成 40 位 commit SHA 再传入，避免 BuildKit 把上次的
+# `git fetch origin main` 当作缓存命中而跳过拉取；默认值 main 仍保留供本地手动构建
 ARG ARGS_DSH_RS_REF=main
 
 # 通用源码获取（兼容分支名 / commit SHA / tag）：
@@ -102,10 +107,10 @@ RUN cargo chef prepare --recipe-path /recipe.json
 # ---------- 阶段三：builder，先 cook 依赖层再编译业务源码 ----------
 FROM chef AS builder
 
-ARG ARGS_DSH_RS_REPO=https://github.com/aogg/deepseek-harness-rs.git
-ARG ARGS_DSH_RS_REF=main
-
 WORKDIR /build
+# target 目录固定在 /build/target（镜像层，可随 gha 层缓存导出）：
+# cook 与 build 共用同一目录，依赖产物在 build 阶段被 cargo 直接增量复用
+ENV CARGO_TARGET_DIR=/build/target
 
 # 依赖清单层：只 COPY recipe.json（内容只随 Cargo.lock/依赖声明变化）。
 # 它不变时下面整个 cook 层直接缓存命中，改源码不触发依赖重编译。
@@ -114,19 +119,19 @@ COPY --from=planner /recipe.json /build/recipe.json
 # 有这份文件 cargo 才会按钉版 1.97.1 跑，与后面 build 阶段完全一致
 COPY --from=planner /src/dsh-rs/rust-toolchain.toml /build/rust-toolchain.toml
 
-# cook：把 dsh-host-cli 闭包内的全部依赖编译进缓存挂载的 target。
+# cook：把 dsh-host-cli 闭包内的全部依赖编译进 /build/target（CARGO_TARGET_DIR，
+# 放进镜像层而不是 cache mount，这样 cache-to: type=gha 才能导出、下次构建才能恢复）。
 #   -p dsh-host-cli 必须带：否则 cook 会按 recipe 编译整个 workspace 成员骨架，
 #   连带 launcher 的 GTK4 系依赖（无显示环境必挂）——实测 cargo-chef 0.1.78 的
 #   cook 子命令原生支持 -p（cargo chef cook --help 有 -p, --package 条目），
 #   且实测编译列表里无任何 gtk4/gdk4/pango/cairo 系 crate；
 #   ⚠️ cook 不接受 --locked（0.1.78 的参数表没有它，传了 clap 直接报错），
 #   recipe 本身就是按 Cargo.lock 生成的骨架，版本已被钉死，语义等价；
-#   ⚠️ 两个缓存挂载都用显式 id（dsh-rs-cargo-*）：BuildKit 的 cache mount
-#   默认按 target 路径区分缓存，cook 在 /build/target、build 在 /src/dsh-rs/target，
-#   路径不同默认就是两份缓存，依赖产物根本传不过去——显式同 id 才是同一份缓存，
-#   cook 编好的依赖 .rlib 在 build 阶段被 cargo 直接增量复用。
+#   ⚠️ registry 缓存挂载用显式 id（dsh-rs-cargo-registry）；target 不再用 cache mount
+#   （cache mount 内容不进镜像层，cache-to: type=gha 导不出去），改由 ENV
+#   CARGO_TARGET_DIR=/build/target 固化在镜像层，cook 编好的依赖 .rlib 在 build
+#   阶段被 cargo 直接增量复用。
 RUN --mount=type=cache,id=dsh-rs-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=dsh-rs-cargo-target,target=/build/target \
     cargo chef cook --release -p dsh-host-cli --recipe-path recipe.json
 
 # 再取业务源码：整树 COPY planner 阶段 fetch 好的源码。
@@ -143,14 +148,14 @@ WORKDIR /src/dsh-rs
 #   --locked 严格按仓库自带 Cargo.lock（877 个包）拉依赖，保证可复现；
 #   依赖 ring/zstd-sys/libsqlite3-sys 需要 gcc（镜像自带），TLS 全走 rustls 不需要 libssl；
 #   仓库零 git 依赖，cargo 不需要调 git 拉源码。
-# target 挂缓存挂载（显式 id 与 cook 层一致）：cook 已把依赖编译产物留在里面，
-# cargo 自动增量，本层只编译自有 crate；⚠️ 缓存挂载内容不进镜像层，所以编译完必须把
-# 产物 cp 到普通目录 /buildout，后面 final 阶段才能 COPY 到。
+# target 用 ENV CARGO_TARGET_DIR=/build/target（与 cook 层同一目录）：cook 已把
+# 依赖编译产物留在镜像层里，cargo 自动增量，本层只编译自有 crate；⚠️ target 在镜像层
+# 才随 cache-to: type=gha 导出，编译完仍把产物 cp 到普通目录 /buildout，后面 final
+# 阶段才能 COPY 到。
 RUN --mount=type=cache,id=dsh-rs-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=dsh-rs-cargo-target,target=/src/dsh-rs/target \
     cargo build --release --locked -p dsh-host-cli --bin dsh \
  && mkdir -p /buildout \
- && cp target/release/dsh /buildout/dsh
+ && cp /build/target/release/dsh /buildout/dsh
 
 # 智能体预设（config/agent-presets）仍是主 Rust 仓库里 git 跟踪的现成文件，直接 COPY；
 # 网页前端成品（web/dist）与内置 8 个插件（plugins）已拆到独立 JS 资产仓库，
@@ -167,6 +172,8 @@ FROM chef AS js
 
 ARG ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
 # fork 不带 tag，默认 main 分支，也兼容钉 40 位 commit SHA
+# 工作流会先把 main 解析成 40 位 commit SHA 再传入，避免 BuildKit 把上次的
+# `git fetch origin main` 当作缓存命中而跳过拉取；默认值 main 仍保留供本地手动构建
 ARG ARGS_DSH_JS_REF=main
 
 RUN set -eux; \
@@ -189,9 +196,6 @@ ENV DSH_HOME=/root/.dsh \
     DSH_PORT=3080 \
     PATH="/opt/dsh:${PATH}"
 
-# 打包元信息用的主仓 ref（JS 仓 ref 由上面的 js 阶段消费，不进运行时环境）
-ARG ARGS_DSH_RS_REF=main
-
 # 运行时依赖：
 # - git                ：`plugin add github:owner/repo#<commit>` 内部就是 git clone/fetch（rs 安装器自实现）
 # - ca-certificates/curl：HTTPS 与健康检查、下载钉版 rg
@@ -208,8 +212,8 @@ RUN apt-get update \
     && git config --global --add safe.directory '*' \
     && rm -rf /var/lib/apt/lists/*
 
-# 主二进制：cargo 产物在 builder 阶段已 cp 到 /buildout（缓存挂载外的普通目录，
-# 缓存挂载内容不进镜像层，直接 COPY target 会拿不到文件），放 /opt/dsh/deepseek-harness-rs（已在 PATH）
+# 主二进制：cargo 产物在 builder 阶段已 cp 到 /buildout（普通目录，
+# 不依赖 cache mount，final 阶段可直接 COPY），放 /opt/dsh/deepseek-harness-rs（已在 PATH）
 COPY --from=builder /buildout/dsh /opt/dsh/deepseek-harness-rs
 RUN chmod +x /opt/dsh/deepseek-harness-rs
 
@@ -240,6 +244,11 @@ RUN mkdir -p /opt/dsh/runtime/search; \
       && chmod +x /opt/dsh/runtime/search/rg \
       && rm -rf /tmp/rg.tar.gz /tmp/ripgrep-15.2.0-x86_64-unknown-linux-musl ) \
     || echo "[rg] github release 下载失败，继续用 apt 的 ripgrep（PATH 兜底，功能兼容）"
+
+# 打包元信息用的主仓 ref（JS 仓 ref 由上面的 js 阶段消费，不进运行时环境）。
+# 放在这里而不是 apt 前：从本次日志看，ARG 值会进入其后步骤的缓存键，
+# 换了 ref 只让 PACKAGE.json 这一层失效，不连累 apt 装包层。
+ARG ARGS_DSH_RS_REF=main
 
 # 打包元信息（release 根目录的大写 PACKAGE.json 同款字段；故意小写不作为 node anchor）。
 # version 用源码 ref 的前 7 位（cut 而非 bash 子串切片，RUN 的默认 shell 是 dash）：
