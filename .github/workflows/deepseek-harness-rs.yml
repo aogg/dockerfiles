@@ -39,47 +39,47 @@ jobs:
 #   2) 原装与 latest 构建的 build-args ARGS_DSH_RS_REF（fork 的 40 位全 SHA）
 #   3) my 构建的 build-args ARGS_FROM（短哈希，与原装 tags 一致）
 
-    - name: 构建镜像  adockero/deepseek-harness-rs:233ba78
-      uses: docker/build-push-action@v3
-      with:
-        # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
-        # tags: adockero/docker:ubuntu-ssh,adockero/docker-ubuntu:ssh
-        tags: adockero/deepseek-harness-rs:233ba78
-        # Path to the Dockerfile (Default is '{path}/Dockerfile')
-        context: ./deepseek-harness-rs
-        file: "./deepseek-harness-rs/Dockerfile"
-        # Always attempt to pull a newer version of the image
-        pull: true
-        push: true
-        # 构建参数：233ba78ad437f2293a1ff590ca513e5087a07ad4 = aogg/deepseek-harness-rs main HEAD（fork 自 qiu7824，2026-10-19）
-        build-args: ARGS_DSH_RS_REF=233ba78ad437f2293a1ff590ca513e5087a07ad4
-        # gha 缓存：读上次构建的依赖编译层，Cargo.lock 不变时 cook 层直接命中
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
-        #   APK_ARG=rsync
-        # Adds labels with git repository information to the built image
-        labels: true    
+    # - name: 构建镜像  adockero/deepseek-harness-rs:233ba78
+    #   uses: docker/build-push-action@v3
+    #   with:
+    #     # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
+    #     # tags: adockero/docker:ubuntu-ssh,adockero/docker-ubuntu:ssh
+    #     tags: adockero/deepseek-harness-rs:233ba78
+    #     # Path to the Dockerfile (Default is '{path}/Dockerfile')
+    #     context: ./deepseek-harness-rs
+    #     file: "./deepseek-harness-rs/Dockerfile"
+    #     # Always attempt to pull a newer version of the image
+    #     pull: true
+    #     push: true
+    #     # 构建参数：233ba78ad437f2293a1ff590ca513e5087a07ad4 = aogg/deepseek-harness-rs main HEAD（fork 自 qiu7824，2026-10-19）
+    #     build-args: ARGS_DSH_RS_REF=233ba78ad437f2293a1ff590ca513e5087a07ad4
+    #     # gha 缓存：读上次构建的依赖编译层，Cargo.lock 不变时 cook 层直接命中
+    #     cache-from: type=gha
+    #     cache-to: type=gha,mode=max
+    #     #   APK_ARG=rsync
+    #     # Adds labels with git repository information to the built image
+    #     labels: true    
 
-    - name: 构建镜像  adockero/deepseek-harness-rs:my
-      uses: docker/build-push-action@v3
-      with:
-        # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
-        # tags: adockero/docker:ubuntu-ssh,adockero/docker-ubuntu:ssh
-        tags: adockero/deepseek-harness-rs:my
-        # Path to the Dockerfile (Default is '{path}/Dockerfile')
-        context: ./deepseek-harness-rs
-        file: "./deepseek-harness-rs/my/Dockerfile"
-        # Always attempt to pull a newer version of the image
-        pull: true
-        push: true
-        # 构建参数：my 基于 233ba78（与上面原装 tags 一致）
-        build-args: ARGS_FROM=233ba78
-        # gha 缓存：my 基于刚推送的原装镜像，自身层主要是插件安装
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
-        #   APK_ARG=rsync
-        # Adds labels with git repository information to the built image
-        labels: true
+    # - name: 构建镜像  adockero/deepseek-harness-rs:my
+    #   uses: docker/build-push-action@v3
+    #   with:
+    #     # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
+    #     # tags: adockero/docker:ubuntu-ssh,adockero/docker-ubuntu:ssh
+    #     tags: adockero/deepseek-harness-rs:my
+    #     # Path to the Dockerfile (Default is '{path}/Dockerfile')
+    #     context: ./deepseek-harness-rs
+    #     file: "./deepseek-harness-rs/my/Dockerfile"
+    #     # Always attempt to pull a newer version of the image
+    #     pull: true
+    #     push: true
+    #     # 构建参数：my 基于 233ba78（与上面原装 tags 一致）
+    #     build-args: ARGS_FROM=233ba78
+    #     # gha 缓存：my 基于刚推送的原装镜像，自身层主要是插件安装
+    #     cache-from: type=gha
+    #     cache-to: type=gha,mode=max
+    #     #   APK_ARG=rsync
+    #     # Adds labels with git repository information to the built image
+    #     labels: true
 
 
 # ##########  latest  ###########################
