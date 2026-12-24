@@ -3,9 +3,7 @@
 # build-js-assets.sh —— JS 资产构建链共享脚本（Dockerfile.assets 与
 # 主 Dockerfile 的 js 阶段复用同一条链，改一处两个 Dockerfile 同时生效）
 #
-# 用法: build-js-assets.sh <js仓根目录> <上游repo> <上游ref> <基底目录>
-#   基底目录 = runtime-plugins-base/（fork 上一次入库的 web/dist/plugins，
-#   manifest.json + 53 个 js，来自 js 仓 990ac8d；见 Dockerfile 侧 COPY 注释）
+# 用法: build-js-assets.sh <js仓根目录> <上游repo> <上游ref> <js仓URL> <基底历史ref>
 #
 # 为什么必须构建（2026-12-24 起）：
 #   js 资产仓 08060a0 停止跟踪构建产物——web/dist 与侧栏 vendor 5 文件
@@ -16,14 +14,16 @@
 #   monorepo 里借 workspace 解析构建（vite alias 的 ../../packages/ 路径
 #   正好指回 monorepo），再把 dist 移回 js 仓。
 #
-# dist/plugins/manifest.json 基底的由来（重要）：
-#   官方 master 的 vite build 产物没有 dist/plugins（已实测官方 npm 包与
-#   apps/web/public 均无 plugins），而 build:runtime-plugins 要求
-#   dist/plugins/manifest.json 预先存在（复制 35 个 fork 插件源文件后读取
-#   合并、重算 rev）。基底目录提供 manifest.json 的 47 个 entry 声明与 13 个
-#   上游侧 js（typert-registry / api-remotes / ui-theme 等，fork 源码里没有，
-#   缺了这 13 个 entry 的 url 就 404）；fork 自维护的 35 个 js 随后从
-#   src/runtime-plugins 覆盖同名文件。基底随 fork 仓再入库 dist 时同步更新。
+# dist/plugins 的 manifest.json 基底与 13 个上游侧 js 从哪来（重要）：
+#   官方 master 的 vite 产物没有 dist/plugins（官方 npm 包与 apps/web/public
+#   均已核对无 plugins；vite 注释明说插件「经 client module system 运行期到达」），
+#   而 build:runtime-plugins 要求 dist/plugins/manifest.json 预先存在，其中 13 个
+#   上游侧 js（typert-registry / api-remotes / ui-theme 等）fork 源码里没有。
+#   这份资产是 fork 作者长期入库维护的——08060a0 才从 js 仓移出，但 git 历史
+#   里仍然可达（提交 990ac8d715492b935bd705359d85da8e3acc4030，即上一次入库）。
+#   所以镜像构建期按 ARGS_DSH_JS_BASE_REF 从 js 仓历史 clone 提取它做基底，
+#   随后 fork 35 个插件源从 src 复制覆盖同名文件；js 仓将来再入库 dist 时，
+#   更新两个 Dockerfile 里 ARGS_DSH_JS_BASE_REF 的默认值即可，无静态资产。
 #
 # 链路（顺序敏感，rev 重算必须在最后一个改文件的动作之后）：
 #   1. 浅克隆上游 monorepo（deepseek-ai/deepseek-harness，默认 master）
@@ -32,7 +32,7 @@
 #      frozen-lockfile，fork package.json 与上游 lock 有差异，显式关闭；
 #      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 跳过浏览器下载）
 #   4. vite build 产出 apps/web/dist → 移回 js 仓 web/dist
-#   5. 铺基底 dist/plugins（manifest.json + 53 个 js，上游产物缺失时兜底）
+#   5. 从 js 仓历史提交浅提取 dist/plugins 基底（manifest.json + 53 个 js）
 #   6. vendor 链：vendor-src 内 npm ci（锁文件入库）→
 #      python3 tools/build_sidebar_assets.py（esbuild 按 vendor-lock 打包 5 个
 #      侧栏 lib/*.js + web/dist/plugins/docx-preview-runtime.js + THIRD_PARTY_NOTICES）
@@ -49,10 +49,11 @@
 # ============================================================
 set -euo pipefail
 
-JS_DIR="${1:?用法: build-js-assets.sh <js仓根目录> <上游repo> <上游ref> <基底目录>}"
+JS_DIR="${1:?用法: build-js-assets.sh <js仓根目录> <上游repo> <上游ref> <js仓URL> <基底历史ref>}"
 UP_REPO="${2:?缺少上游 repo}"
 UP_REF="${3:?缺少上游 ref}"
-BASE_DIR="${4:?缺少基底目录 runtime-plugins-base}"
+JS_REPO="${4:?缺少 js 仓 URL}"
+BASE_REF="${5:?缺少基底历史 ref}"
 
 WORK="$(mktemp -d /tmp/dsh-js-build.XXXXXX)"
 trap 'rm -rf "${WORK}"' EXIT
@@ -97,10 +98,23 @@ pnpm --filter "@deepseek-ai/dsh-web-frontend" run build
 rm -rf "${JS_DIR}/web/dist"
 cp -a "${WORK}/upstream/apps/web/dist" "${JS_DIR}/web/dist"
 
-echo "[js-build] 5/11 铺基底 dist/plugins（manifest.json + 上游侧 13 个 js 兜底）"
-[ -f "${BASE_DIR}/manifest.json" ]
+echo "[js-build] 5/11 从 js 仓历史提取 dist/plugins 基底（${BASE_REF}）"
+# 浅 fetch 历史提交（GitHub 支持按可达 SHA 拉取），archive 出当年的
+# web/dist/plugins 整目录——manifest.json 47 条 entry + 13 个上游侧 js 都在里面
+BASE_WORK="${WORK}/base"
+git init "${BASE_WORK}" >/dev/null
+git -C "${BASE_WORK}" remote add origin "${JS_REPO}"
+ok=0
+for i in 1 2 3 4 5 6; do
+    if GIT_TERMINAL_PROMPT=0 git -C "${BASE_WORK}" fetch --depth 1 origin "${BASE_REF}"; then ok=1; break; fi
+    echo "fetch 基底历史第 ${i} 次失败，10 秒后重试"
+    sleep 10
+done
+[ "${ok}" = 1 ]
 mkdir -p "${JS_DIR}/web/dist/plugins"
-cp -a "${BASE_DIR}/." "${JS_DIR}/web/dist/plugins/"
+git -C "${BASE_WORK}" archive FETCH_HEAD web/dist/plugins | tar -x -C "${BASE_WORK}"
+cp -a "${BASE_WORK}/web/dist/plugins/." "${JS_DIR}/web/dist/plugins/"
+rm -rf "${BASE_WORK}"
 
 echo "[js-build] 6/11 vendor 链：侧栏 5 个 lib + docx-preview-runtime"
 cd "${JS_DIR}/plugins/dsh-sidebar-workbench-suite/vendor-src"

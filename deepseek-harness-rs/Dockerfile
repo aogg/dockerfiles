@@ -267,17 +267,21 @@ RUN apt-get update \
 # 共享构建链脚本：与 Dockerfile.assets 复用同一文件（构建上下文 = 本目录，
 # 工作流 A/C 的 context 即 ./deepseek-harness-rs，天然包含）。
 COPY build-js-assets.sh /build-js-assets.sh
-# dist/plugins 基底（fork 上一次入库的 web/dist/plugins，manifest.json + 53 个 js）：
-# 官方 vite 产物无 dist/plugins，build:runtime-plugins 需要 manifest 预先存在，
-# 且其中 13 个上游侧 js 在 fork 源码里没有——兜底铺入，fork 源文件随后覆盖同名。
-COPY runtime-plugins-base /base/runtime-plugins-base
+
+# js 仓 URL 与 dist/plugins 基底的历史提交：官方 vite 产物没有 dist/plugins，
+# build:runtime-plugins 需要 manifest.json 预先存在、且其中 13 个上游侧 js 在
+# fork 源码里没有——构建链按 BASE_REF 从 js 仓自己的 git 历史浅提取上一次
+# 入库的 dist/plugins（manifest 47 条 entry + 53 个 js）做基底，fork 35 个源
+# 文件随后覆盖同名；仓库里不存任何静态资产。js 仓将来再入库 dist 时，更新
+# BASE_REF 默认值即可。JS 仓 URL 复用上方 fetch 用的 ARG。
+ARG ARGS_DSH_JS_BASE_REF=990ac8d715492b935bd705359d85da8e3acc4030
 
 # 执行构建链：pnpm store 与 npm 缓存挂 cache mount（lockfile 不变时依赖零下载，
 # 换 JS ref / 上游 ref 不连累依赖下载层）；链路末尾自带 JS_ROOT 必需项断言与
 # manifest 一致性校验，残缺产物不会进 final 阶段。
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     --mount=type=cache,target=/root/.npm \
-    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" /base/runtime-plugins-base
+    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" "${ARGS_DSH_JS_REPO}" "${ARGS_DSH_JS_BASE_REF}"
 
 # ---------- 阶段五：final，运行时镜像 ----------
 FROM debian:trixie-slim

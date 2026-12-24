@@ -80,13 +80,13 @@ jobs:
           test -f "runtime-js/${f}"
         done
 
-    # 共享构建链脚本与 dist/plugins 基底由 dockerfiles 仓库提供（js-src 是构建上下文，
-    # 两者必须同步进去才能被 Dockerfile.assets 的 COPY 命中；主 Dockerfile 的 js
-    # 阶段上下文本就是 ./deepseek-harness-rs，天然包含同名文件与目录）
-    - name: 同步共享构建链脚本与基底目录进构建上下文
-      run: |
-        cp deepseek-harness-rs/build-js-assets.sh js-src/build-js-assets.sh
-        cp -r deepseek-harness-rs/runtime-plugins-base js-src/runtime-plugins-base
+    # 共享构建链脚本由 dockerfiles 仓库提供（js-src 是构建上下文，脚本必须同步进去
+    # 才能被 Dockerfile.assets 的 COPY build-js-assets.sh 命中；dist/plugins 基底不
+    # 同步任何静态文件——构建链按 ARGS_DSH_JS_BASE_REF 从 js 仓自己的 git 历史浅
+    # 提取上次入库的 dist/plugins；主 Dockerfile 的 js 阶段上下文本就是
+    # ./deepseek-harness-rs，天然包含同名脚本）
+    - name: 同步共享构建链脚本进构建上下文
+      run: cp deepseek-harness-rs/build-js-assets.sh js-src/build-js-assets.sh
 
     # 容器内构建 + 打包：web/dist 与 vendor 在镜像构建期产出（链路见 build-js-assets.sh）
     - name: 构建 assets 中间镜像（容器内构建 web/dist 与 vendor）

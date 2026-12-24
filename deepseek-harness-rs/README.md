@@ -25,6 +25,8 @@
 | `ARGS_DSH_JS_REF` | `main` | JS 仓库 ref；该仓库无 tag，请用分支名或 commit SHA。仅本地手工构建使用；CI 路径下 JS 资产由工作流 B 的 assets 中间镜像提供，合并工作流不再传该参数 |
 | `ARGS_DSH_UPSTREAM_REPO` | `https://github.com/deepseek-ai/deepseek-harness.git` | 上游官方 monorepo（构建 web/dist 的 workspace 环境；fork 前端依赖全部 `workspace:^`，必须借上游 workspace 源码构建） |
 | `ARGS_DSH_UPSTREAM_REF` | `master` | 上游 monorepo ref（默认分支是 master，滚动）；`patch_optional_plugin_boot.py` 的压缩产物契约断言若因上游漂移失败，把该参数改钉到已验证的 40 位 commit SHA。CI 由工作流 B 输入 `upstream_ref` 传入，本地手工构建可直接传 |
+| `ARGS_DSH_JS_REPO` | `https://github.com/aogg/deepseek-harness-rs-js.git` | JS 资产仓 URL；`Dockerfile.assets` 里供构建链从历史提取 dist/plugins 基底使用（与上方拉取参数同名复用） |
+| `ARGS_DSH_JS_BASE_REF` | `990ac8d715492b935bd705359d85da8e3acc4030` | js 仓历史提交（上一次入库 `web/dist/plugins` 的版本，manifest 47 entry + 53 个 js）；官方 vite 产物无 dist/plugins，构建链按此 ref 从 js 仓历史浅提取做基底。js 仓再入库 dist 后更新此默认值 |
 | `ARGS_CARGO_JOBS` | `4` | cargo 并行作业数（默认对齐 GitHub Actions 4 核） |
 
 工作流 A（Rust 编译，`deepseek-harness-rs-build-rs.yml`）的缓存 scope 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）：修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟；其余工作流的 scope 分配见下方「构建流程」小节。工作流 B 自 2026-12-24 起改为容器内构建（见下），同样有依赖缓存：scope `deepseek-harness-rs-js-assets`，lockfile 与上游不变时 pnpm/npm 依赖层直接命中。
@@ -70,7 +72,7 @@ js 资产仓 `08060a0`（2026-12-24「停止跟踪构建产物」）起，`web/d
 2. 用 fork `web/` 替换上游 `apps/web`（同名 workspace 包 `@deepseek-ai/dsh-web-frontend` 唯一，fork 前端源码生效；vite alias 的 `../../packages/` 路径正好指回 monorepo 源码）
 3. `pnpm install --filter "@deepseek-ai/dsh-web-frontend..."`（只装前端包及其 workspace 依赖链；CI 下 pnpm 默认 frozen-lockfile，fork 与上游 lock 有差异，显式 `--no-frozen-lockfile`；`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` 跳过浏览器下载）
 4. `vite build` 产出 `web/dist` → 移回 js 仓树
-5. **铺 `dist/plugins` 基底**（本目录 `runtime-plugins-base/`，取自 js 仓 `990ac8d` 上一次入库的 `web/dist/plugins`：`manifest.json` 47 个 entry + 53 个 js）：官方 master 的 vite 产物没有 `dist/plugins`（已核对官方 npm 包与 `apps/web/public` 均无），而下一步的 `build:runtime-plugins` 要求 `manifest.json` 预先存在，且其中 13 个上游侧 js（typert-registry / api-remotes / ui-theme 等）fork 源码里没有、缺了对应 entry 会 404——基底兜底铺入后由 fork 35 个源文件覆盖同名文件；js 仓将来再入库 dist 时同步更新该目录
+5. **从 js 仓 git 历史提取 `dist/plugins` 基底**（按构建参数 `ARGS_DSH_JS_BASE_REF` 浅提取，默认 js 仓提交 `990ac8d`——上一次入库 `web/dist/plugins` 的历史版本：`manifest.json` 47 个 entry + 53 个 js）：官方 master 的 vite 产物没有 `dist/plugins`（已核对官方 npm 包与 `apps/web/public` 均无），而下一步的 `build:runtime-plugins` 要求 `manifest.json` 预先存在，且其中 13 个上游侧 js（typert-registry / api-remotes / ui-theme 等）fork 源码里没有、缺了对应 entry 会 404——基底提取后由 fork 35 个源文件覆盖同名文件；dockerfiles 仓不存放任何静态资产，js 仓将来再入库 dist 时只需更新 `ARGS_DSH_JS_BASE_REF` 默认值
 6. vendor 链：`vendor-src` 内 `npm ci`（锁文件入库）→ `python3 tools/build_sidebar_assets.py`（esbuild 按锁定依赖树打包 5 个侧栏 `lib/*.js` + `web/dist/plugins/docx-preview-runtime.js` + THIRD_PARTY_NOTICES）
 7. `npm run build:runtime-plugins`：fork 35 个运行时插件源码覆盖进 `web/dist/plugins`、合并 `src/runtime-plugin-manifest.json` additions、重算 manifest rev（node 标准库脚本，无需装依赖）
 8. `python3 tools/patch_optional_plugin_boot.py`（可选插件启动适配器注入 `assets/index-*.js`，脚本自带上游压缩产物契约断言）+ `python3 tools/patch_web_bundle.py`（ui-conversation 样式/任务 dock 补丁，幂等）

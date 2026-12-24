@@ -13,7 +13,8 @@
 # 上游前端工程执行」，所以构建链整体搬进镜像（详见 build-js-assets.sh 头注释）：
 #   浅克隆上游 monorepo(deepseek-ai/deepseek-harness, 默认 master)
 #   → 用 fork web/ 替换上游 apps/web → pnpm filtered install
-#   → vite build 产出 web/dist → build:runtime-plugins 同步 fork 运行时插件
+#   → vite build 产出 web/dist → 从 js 仓历史提取 dist/plugins 基底
+#   → build:runtime-plugins 同步 fork 运行时插件
 #   → patch_optional_plugin_boot / patch_web_bundle（fork 定制补丁，自带契约断言）
 #   → vendor-src npm ci + build_sidebar_assets（esbuild 打包侧栏 vendor）
 #   → JS_ROOT 必需项断言（残缺产物不进镜像）
@@ -50,22 +51,25 @@ COPY web /src/dsh-js/web
 COPY plugins /src/dsh-js/plugins
 COPY runtime-js /src/dsh-js/runtime-js
 COPY tools /src/dsh-js/tools
-# dist/plugins 基底（fork 上一次入库的 web/dist/plugins，manifest.json + 53 个 js）：
-# 官方 master 的 vite 产物没有 dist/plugins，而 build:runtime-plugins 要求
-# manifest.json 预先存在、且其中 13 个上游侧 js（typert-registry / api-remotes /
-# ui-theme 等）fork 源码里没有——基底兜底铺入后由 fork 35 个源文件覆盖同名文件。
-# 随 js 仓将来再入库 dist 时同步更新本目录。
-COPY runtime-plugins-base /base/runtime-plugins-base
 # 共享构建链脚本：B 工作流构建前已 cp 进上下文（见工作流注释）；主 Dockerfile
 # 的 js 阶段 COPY 同名文件——链路只有一份，改一处两侧同时生效。
 COPY build-js-assets.sh /build-js-assets.sh
+
+# js 仓 URL 与 dist/plugins 基底的历史提交：官方 vite 产物没有 dist/plugins，
+# build:runtime-plugins 需要 manifest.json 预先存在、且其中 13 个上游侧 js
+# （typert-registry / api-remotes / ui-theme 等）fork 源码里没有——构建链按
+# BASE_REF 从 js 仓自己的 git 历史浅提取上一次入库的 dist/plugins（manifest
+# 47 条 entry + 53 个 js）做基底，fork 35 个源文件随后覆盖同名；仓库里不存
+# 任何静态资产。js 仓将来再入库 dist 时，更新 BASE_REF 默认值即可。
+ARG ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
+ARG ARGS_DSH_JS_BASE_REF=990ac8d715492b935bd705359d85da8e3acc4030
 
 # pnpm store 与 npm 缓存挂 cache mount：lockfile 不变时 filtered install 命中
 # store 零下载，换 js 仓源码不连累依赖层（与主 Dockerfile cargo cache mount
 # 同一设计思路）；pnpm store 路径 = pnpm v11 Linux 默认 ~/.local/share/pnpm/store。
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     --mount=type=cache,target=/root/.npm \
-    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" /base/runtime-plugins-base
+    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" "${ARGS_DSH_JS_REPO}" "${ARGS_DSH_JS_BASE_REF}"
 
 # ---------- 阶段二：pack，JS_ROOT 三目录装载（与旧版逐行同款，消费方零改动） ----------
 #   - web/dist   ：构建期产物（index.html、plugins/manifest.json、assets 等）
