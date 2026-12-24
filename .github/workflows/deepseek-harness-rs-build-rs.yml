@@ -6,13 +6,16 @@ name: deepseek-harness-rs-构建Rust中间镜像
 # 全部缓存手段沿用：cargo-chef 分层 + cache mount registry + type=gha mode=max
 # （scope=deepseek-harness-rs 与旧 latest 构建同键，存量缓存直接命中；旧工作流
 # 删除后本工作流是该 scope 的唯一写入者）。
-# tags：bin-<7位SHA> 按版本精确回取；bin-main 滚动标签始终指向最新 main 产物。
+# 标签策略（用户决策 2026-12-24）：只用 bin-main 滚动标签（对应 main 分支，每次
+# 运行覆盖），取消全部 7 位短哈希版本标签——短哈希标签只增不减会让旧镜像永远
+# 不被清理、Docker Hub 标签无限堆积；
+# ⚠️ rs_ref 传非 main 的 ref 时产物同样会覆盖 bin-main 内容，发布流程只应使用 main。
 # ============================================================
 on:
   workflow_dispatch:
     inputs:
       rs_ref:
-        description: 'Rust 主仓 ref：40 位 commit SHA 或分支名（默认 main）'
+        description: 'Rust 主仓 ref：40 位 commit SHA 或分支名（默认 main；非 main 会覆盖 bin-main 内容，发布只用 main）'
         required: false
         default: 'main'
   # 可选定时兜底（默认不启用，选项对比见计划文档条目 15）：启用即取消注释并定 cron 值
@@ -45,7 +48,8 @@ jobs:
     # BuildKit 的 RUN 缓存键是展开后的命令，传 40 位 SHA 后源码变了缓存键必变
     # （会重新拉取），源码没变则复用缓存；
     # 40 位 SHA 直接用，分支名按 refs/heads/<名> 解析（fork 不带 tag，--branch 克隆法不可用），
-    # 解析不出即报错，产出 rs_sha（40 位）与 rs_sha7（前 7 位）两个步骤输出
+    # 解析不出即报错，只产出 rs_sha（40 位）步骤输出喂 ARGS_DSH_RS_REF 构建参数
+    # （标签策略 2026-12-24 起不再产出短哈希输出：无版本标签，SHA 不进标签）
     - name: 归一化 rs_ref 为 commit SHA
       id: refs
       env:
@@ -62,7 +66,6 @@ jobs:
           exit 1
         fi
         echo "rs_sha=${RS_SHA}" >> "$GITHUB_OUTPUT"
-        echo "rs_sha7=$(printf '%s' "${RS_SHA}" | cut -c1-7)" >> "$GITHUB_OUTPUT"
 
     # 只构建到 artifacts 目标阶段（主 Dockerfile 的 artifacts 阶段，builder 之后、js 之前）：
     # 不拉 JS 仓、不做 apt、不构建 final（js 与 final 阶段无依赖边不参与）——零 JS 零 apt；
@@ -71,8 +74,10 @@ jobs:
       uses: docker/build-push-action@v3
       with:
         # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
+        # 标签策略（用户决策 2026-12-24）：只用 bin-main 滚动标签（对应 main，每次运行覆盖），
+        # 不再产出 7 位短哈希版本标签，防止 Docker Hub 标签无限堆积、旧镜像不被清理；
+        # ⚠️ rs_ref 传非 main 的 ref 会覆盖 bin-main 内容，发布流程只应使用 main
         tags: |
-          adockero/deepseek-harness-rs:bin-${{ steps.refs.outputs.rs_sha7 }}
           adockero/deepseek-harness-rs:bin-main
         # Path to the Dockerfile (Default is '{path}/Dockerfile')
         context: ./deepseek-harness-rs

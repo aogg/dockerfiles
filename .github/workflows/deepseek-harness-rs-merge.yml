@@ -2,26 +2,20 @@ name: deepseek-harness-rs-合并组装最终镜像
 
 # ============================================================
 # 工作流 C：只拉中间镜像做组装，零 Rust 编译（计划文档条目 12、14、16）。
-# 前提：bin-<rs_sha7> 与 assets-<js_sha7> 中间镜像已在 Docker Hub
-# （即工作流 A / B 至少对目标版本各成功跑过一次）；
+# 前提：bin-main 与 assets-main 中间镜像已在 Docker Hub
+# （即工作流 A / B 对 main 至少各成功跑过一次）；
 # 缺失时前置检查秒级失败并在日志明示先跑 A 或 B（不联动触发，理由见条目 16）。
-# tags：rs_sha 留空 = latest 构建，推 latest + <7位SHA> 双 tag；
-#       rs_sha 填 40 位 SHA = 钉版构建，只推 <7位SHA>（对齐旧 233ba78 构建的 tag 口径）。
-# build_my 勾选 = 追加构建 my 变体（基底 = 本次 merge 刚推送的原装镜像，条目 14）。
+# 标签策略（用户决策 2026-12-24）：永远只产出 latest 滚动标签（对应 main 分支，
+# 每次运行覆盖），取消钉版重建路径与全部 7 位短哈希版本标签——防止 Docker Hub
+# 标签无限堆积、旧版本镜像永远不被清理；历史版本不可按标签回取，镜像内
+# /opt/dsh/PACKAGE.json 的 version 字段仍记录构建时源码 7 位短哈希作元信息可追溯。
+# build_my 勾选 = 追加构建 my 变体（基底 = 本次 merge 刚推送的 latest，条目 14）。
 # ============================================================
 on:
   workflow_dispatch:
     inputs:
-      rs_sha:
-        description: 'Rust 中间镜像对应的 40 位 commit SHA。留空=解析 main 最新并用 bin-<sha>。'
-        required: false
-        default: ''
-      js_sha:
-        description: 'JS 中间镜像对应的 40 位 commit SHA。留空=解析 main 最新并用 assets-<sha>。'
-        required: false
-        default: ''
       build_my:
-        description: '同时构建 my 变体（基底=本次刚推送的原装镜像）'
+        description: '同时构建 my 变体（基底=本次刚推送的 latest）'
         type: boolean
         default: false
 
@@ -36,8 +30,6 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     name: 合并组装最终镜像
-    outputs:
-      base_tag: ${{ steps.refs.outputs.base_tag }}
     steps:
 
     - name: 更新代码
@@ -55,60 +47,33 @@ jobs:
         username: adockero
         password: ${{ secrets.PASSWORD }}
 
-    # 归一化 + 前置检查（降级行为与理由见计划文档条目 16）：
-    # inputs 经 env 间接传入（官方最佳实践，避免内插进脚本的注入面）；
-    # 留空=解析对应仓 main（写法同旧 workflow 的解析步骤）；填了就必须是 40 位 SHA（统一转小写），
-    # 否则报错；bin-/assets- 中间镜像不存在就停，日志明示先跑 A/B。
+    # 解析 main 最新 commit + 前置检查（降级行为与理由见计划文档条目 16）：
+    # 标签策略 2026-12-24 起无用户 SHA 输入（钉版重建路径随版本标签一起取消），
+    # 无需再经 env 间接传入；RS_SHA 仍解析 main 最新，用途有二：
+    # ① 作 ARGS_DSH_RS_REF 构建参数——写进镜像内 /opt/dsh/PACKAGE.json 的 version
+    #    字段（值=源码 7 位短哈希，属镜像内元数据不是标签，故保留）；
+    # ② echo 短哈希进日志供追溯；
+    # JS 仓不再解析 SHA（assets-main 标签直接消费，JS 无 PACKAGE.json 元数据用途）；
+    # bin-main / assets-main 中间镜像不存在就停，日志明示先跑 A/B。
     # 前置检查放在 login 之后（登录态访问，避免私有镜像匿名访问误报不存在）
-    - name: 解析输入并检查中间镜像存在
+    - name: 解析 main 并检查中间镜像存在
       id: refs
-      env:
-        RS_SHA_INPUT: ${{ inputs.rs_sha }}
-        JS_SHA_INPUT: ${{ inputs.js_sha }}
       run: |
-        RS_IN="${RS_SHA_INPUT}"
-        JS_IN="${JS_SHA_INPUT}"
-        if [ -z "${RS_IN}" ]; then
-          RS_IN=$(git ls-remote https://github.com/aogg/deepseek-harness-rs.git refs/heads/main | cut -f1)
-        fi
-        if [ -z "${JS_IN}" ]; then
-          JS_IN=$(git ls-remote https://github.com/aogg/deepseek-harness-rs-js.git refs/heads/main | cut -f1)
-        fi
-        # 大写十六进制统一转小写（避免用户贴大写 SHA 被正则误拒）
-        RS_IN=$(printf '%s' "${RS_IN}" | tr '[:upper:]' '[:lower:]')
-        JS_IN=$(printf '%s' "${JS_IN}" | tr '[:upper:]' '[:lower:]')
-        if ! [[ "${RS_IN}" =~ ^[0-9a-f]{40}$ ]]; then
-          echo "::error::rs_sha 不是 40 位 commit SHA：${RS_IN}"
+        RS_SHA=$(git ls-remote https://github.com/aogg/deepseek-harness-rs.git refs/heads/main | cut -f1)
+        if [ -z "${RS_SHA}" ]; then
+          echo "::error::无法解析 aogg/deepseek-harness-rs main 分支最新 commit SHA"
           exit 1
         fi
-        if ! [[ "${JS_IN}" =~ ^[0-9a-f]{40}$ ]]; then
-          echo "::error::js_sha 不是 40 位 commit SHA：${JS_IN}"
+        echo "rs_sha=${RS_SHA}" >> "$GITHUB_OUTPUT"
+        echo "源码 main 最新 7 位短哈希（进 PACKAGE.json version 元信息）：$(printf '%s' "${RS_SHA}" | cut -c1-7)"
+        if ! docker buildx imagetools inspect "adockero/deepseek-harness-rs:bin-main" >/dev/null 2>&1; then
+          echo "::error::adockero/deepseek-harness-rs:bin-main 不存在，先运行工作流 A（deepseek-harness-rs-构建Rust中间镜像）"
           exit 1
         fi
-        RS_SHA7=$(printf '%s' "${RS_IN}" | cut -c1-7)
-        JS_SHA7=$(printf '%s' "${JS_IN}" | cut -c1-7)
-        if ! docker buildx imagetools inspect "adockero/deepseek-harness-rs:bin-${RS_SHA7}" >/dev/null 2>&1; then
-          echo "::error::adockero/deepseek-harness-rs:bin-${RS_SHA7} 不存在，先运行工作流 A（deepseek-harness-rs-构建Rust中间镜像）"
+        if ! docker buildx imagetools inspect "adockero/deepseek-harness-rs-js:assets-main" >/dev/null 2>&1; then
+          echo "::error::adockero/deepseek-harness-rs-js:assets-main 不存在，先运行工作流 B（deepseek-harness-rs-打包JS资产中间镜像）"
           exit 1
         fi
-        if ! docker buildx imagetools inspect "adockero/deepseek-harness-rs-js:assets-${JS_SHA7}" >/dev/null 2>&1; then
-          echo "::error::adockero/deepseek-harness-rs-js:assets-${JS_SHA7} 不存在，先运行工作流 B（deepseek-harness-rs-打包JS资产中间镜像）"
-          exit 1
-        fi
-        {
-          echo "rs_sha=${RS_IN}"
-          echo "rs_sha7=${RS_SHA7}"
-          echo "js_sha7=${JS_SHA7}"
-          if [ -z "${RS_SHA_INPUT}" ]; then
-            # latest 构建：双 tag（latest + 7 位短哈希），每次 latest 构建同时留下可精确回取的短哈希镜像
-            echo "tags=adockero/deepseek-harness-rs:latest,adockero/deepseek-harness-rs:${RS_SHA7}"
-            echo "base_tag=latest"
-          else
-            # 钉版构建：只推短哈希 tag（对齐旧 233ba78 构建的 tag 口径）
-            echo "tags=adockero/deepseek-harness-rs:${RS_SHA7}"
-            echo "base_tag=${RS_SHA7}"
-          fi
-        } >> "$GITHUB_OUTPUT"
 
     # 只做 COPY 组装 + apt/rg/entrypoint 层，全程零 cargo 编译；
     # 验收时本步骤日志全文不得出现 cargo / Compiling / Downloading crates 字样
@@ -116,7 +81,9 @@ jobs:
       uses: docker/build-push-action@v3
       with:
         # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
-        tags: ${{ steps.refs.outputs.tags }}
+        # 标签策略（用户决策 2026-12-24）：永远只推 latest 滚动标签（对应 main，每次运行
+        # 覆盖），不再产出 7 位短哈希版本标签，防止 Docker Hub 标签无限堆积
+        tags: adockero/deepseek-harness-rs:latest
         # Path to the Dockerfile (Default is '{path}/Dockerfile')
         context: ./deepseek-harness-rs
         file: "./deepseek-harness-rs/Dockerfile.merge"
@@ -125,10 +92,11 @@ jobs:
         push: true
         build-args: |
           ARGS_DSH_RS_REF=${{ steps.refs.outputs.rs_sha }}
-        # named context：两个中间镜像挂为 COPY --from 的来源（计划文档条目 12）
+        # named context：两个中间镜像挂为 COPY --from 的来源，恒用 main 滚动标签
+        # （标签策略 2026-12-24 起无版本标签可钉，钉版重建路径已取消）（计划文档条目 12）
         build-contexts: |
-          bin=docker-image://adockero/deepseek-harness-rs:bin-${{ steps.refs.outputs.rs_sha7 }}
-          assets=docker-image://adockero/deepseek-harness-rs-js:assets-${{ steps.refs.outputs.js_sha7 }}
+          bin=docker-image://adockero/deepseek-harness-rs:bin-main
+          assets=docker-image://adockero/deepseek-harness-rs-js:assets-main
         # gha 缓存：独立 scope=deepseek-harness-rs-merge（apt 与 rg 层键稳定可命中；
         # 与 A 的大体积层分命名空间管理，计划文档条目 16 的 scope 表）
         cache-from: type=gha,scope=deepseek-harness-rs-merge
@@ -137,7 +105,9 @@ jobs:
         labels: true
 
   # my 变体：C 的第二 job（取舍见计划文档条目 14），勾选 build_my 才跑：
-  # 基底自动跟随本次 merge 刚推送的原装 tag（needs + job outputs 传递），不再手改 ARGS_FROM
+  # needs: merge 保留——保证 latest 已推送成功后才构建 my；
+  # 基底恒为本次 merge 刚推送的 latest（标签策略 2026-12-24 起无版本标签，
+  # 不再需要经 job outputs 传 base tag）
   my:
     runs-on: ubuntu-latest
     name: 构建my变体镜像
@@ -159,9 +129,9 @@ jobs:
         username: adockero
         password: ${{ secrets.PASSWORD }}
 
-    # 基底 = 本次 merge 刚推送的原装镜像（latest 或 7 位短哈希）；
+    # 基底 = 本次 merge 刚推送的 latest（needs: merge 保证已推送成功，pull 拉到即当次产物）；
     # my/Dockerfile 的默认值不动，这里用 build-args 覆盖（与旧 my 构建同款做法）
-    - name: 构建 my 变体（基底=本次 merge 刚推送的原装镜像）
+    - name: 构建 my 变体（基底=本次 merge 刚推送的 latest）
       uses: docker/build-push-action@v3
       with:
         # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
@@ -172,8 +142,8 @@ jobs:
         # Always attempt to pull a newer version of the image
         pull: true
         push: true
-        # 构建参数：ARGS_FROM=merge job 刚推送的 base tag（latest 或 7 位短哈希）
-        build-args: ARGS_FROM=${{ needs.merge.outputs.base_tag }}
+        # 构建参数：ARGS_FROM 恒为 latest（基底=本次 merge 刚推送的原装 latest）
+        build-args: ARGS_FROM=latest
         # gha 缓存：独立 scope=deepseek-harness-rs-my（my 层与原装零重叠，计划文档条目 16）
         cache-from: type=gha,scope=deepseek-harness-rs-my
         cache-to: type=gha,mode=max,scope=deepseek-harness-rs-my

@@ -4,15 +4,17 @@ name: deepseek-harness-rs-打包JS资产中间镜像
 # 工作流 B：纯拉取打包 JS 资产仓，产物 = assets 中间镜像（计划文档条目 11）。
 # 不编译任何东西：runner 直连 github（境外机房，不经跨境代理），无需六次重试；
 # 合并工作流 C 经 Dockerfile.merge 的 COPY --from=assets 消费本产物。
-# tags：assets-<7位SHA> 按版本精确回取；assets-main 滚动标签始终指向最新 main 产物。
-# 不配 type=gha 缓存：无编译层，COPY 层键随 js_sha 变化，缓存无收益，省配额
+# 标签策略（用户决策 2026-12-24）：只用 assets-main 滚动标签（对应 main 分支，每次
+# 运行覆盖），取消全部 7 位短哈希版本标签——防止 Docker Hub 标签无限堆积、旧镜像
+# 永远不被清理；
+# 不配 type=gha 缓存：无编译层，COPY 层键随 JS 源码内容变化，缓存无收益，省配额
 # （计划文档条目 16 的 scope 表）。
 # ============================================================
 on:
   workflow_dispatch:
     inputs:
       js_ref:
-        description: 'JS 资产仓 ref：40 位 commit SHA 或分支名（默认 main）'
+        description: 'JS 资产仓 ref：40 位 commit SHA 或分支名（默认 main；非 main 会覆盖 assets-main 内容，发布只用 main）'
         required: false
         default: 'main'
 
@@ -44,14 +46,14 @@ jobs:
         username: adockero
         password: ${{ secrets.PASSWORD }}
 
-    # checkout 到手的树反查精确 40 位 SHA（分支名与 SHA 两种输入天然统一）
-    - name: 归一化 js_ref 为 commit SHA
-      id: refs
+    # checkout 到手的树反查精确 40 位 SHA，仅 echo 进日志供追溯（标签策略
+    # 2026-12-24 起只用 assets-main 滚动标签，SHA 不进标签，也不写 GITHUB_OUTPUT
+    # ——后续无任何消费方）
+    - name: 归一化 js_ref 为 commit SHA（仅日志追溯）
       run: |
         cd js-src
         JS_SHA=$(git rev-parse HEAD)
-        echo "js_sha=${JS_SHA}" >> "$GITHUB_OUTPUT"
-        echo "js_sha7=$(printf '%s' "${JS_SHA}" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+        echo "JS 资产仓 commit（40 位，仅日志追溯）：${JS_SHA}"
 
     # JS_ROOT 必需项断言（主 Dockerfile 注释口径：runtime-js 4 脚本缺失会在运行时
     # 被 validate_root 拦下，这里前移到构建期，防止残缺 assets 镜像被 C 消费后才爆）
@@ -69,8 +71,9 @@ jobs:
       uses: docker/build-push-action@v3
       with:
         # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
+        # 标签策略（用户决策 2026-12-24）：只用 assets-main 滚动标签（对应 main，每次运行
+        # 覆盖），不再产出 7 位短哈希版本标签，防止 Docker Hub 标签无限堆积
         tags: |
-          adockero/deepseek-harness-rs-js:assets-${{ steps.refs.outputs.js_sha7 }}
           adockero/deepseek-harness-rs-js:assets-main
         # Path to the Dockerfile (Default is '{path}/Dockerfile')
         context: ./js-src

@@ -12,8 +12,8 @@
 ## adockero/deepseek-harness-rs:233ba78 镜像标签（源码编译原装）
 
 - `adockero/deepseek-harness-rs:233ba78` - 从 fork 源码 commit `233ba78`（= `233ba78ad437f2293a1ff590ca513e5087a07ad4`，历史上游 main HEAD，2026-10-19）编译的原装镜像（rust:1.97 + cargo-chef 编译 + debian:trixie-slim 运行）
-- `adockero/deepseek-harness-rs:latest` - 由「合并组装工作流」在构建时把主仓 `main` 与 JS 仓 `main` 解析为当次最新 commit 再组装：`dsh` 二进制与 `config/agent-presets` 来自 Rust 编译中间镜像、`web/dist` / 内置 8 插件 / `runtime-js` 来自 JS 资产中间镜像，合并阶段全程零 Rust 编译（详见下方「构建流程」小节）
-- 换源码版本 = 先跑对应工作流出中间镜像，再跑合并组装工作流并按需传 40 位全 SHA（留空 = latest 构建；填 SHA = 钉版构建，只推短哈希 tag）；本地手工 `docker build`（传 `main` 或 SHA）仍然支持，行为同旧一体化构建
+- `adockero/deepseek-harness-rs:latest` - 由「合并组装工作流」每次组装两个 main 滚动中间镜像（bin-main + assets-main）的最新产物：`dsh` 二进制与 `config/agent-presets` 来自 Rust 编译中间镜像、`web/dist` / 内置 8 插件 / `runtime-js` 来自 JS 资产中间镜像，合并阶段全程零 Rust 编译；latest 为滚动覆盖标签，恒对应 main 最新（详见下方「构建流程」小节）
+- 换源码版本 = 先跑工作流 A / B（输入留空默认 main）出中间镜像，再跑合并组装工作流（输入留空即可，只剩 build_my 可勾选，无任何 SHA 输入）；本地手工 `docker build`（传 `main` 或 SHA）仍然支持，行为同旧一体化构建
 
 ### 构建参数（build-args）
 
@@ -33,17 +33,19 @@
 
 | 工作流文件 | 对应仓库 | 职责 | 产物 |
 |------|------|------|------|
-| `.github/workflows/deepseek-harness-rs-build-rs.yml` | aogg/deepseek-harness-rs（Rust 主仓） | 只编译 Rust（`target=artifacts`，零 JS 零 apt），保留全部三层缓存 | 中间镜像 `adockero/deepseek-harness-rs:bin-<7位SHA>` + 滚动 `bin-main` |
-| `.github/workflows/deepseek-harness-rs-build-js.yml` | aogg/deepseek-harness-rs-js（JS 资产仓） | 纯拉取打包三目录（web/dist、plugins、runtime-js），不编译；打包前做 JS_ROOT 必需文件断言 | 中间镜像 `adockero/deepseek-harness-rs-js:assets-<7位SHA>` + 滚动 `assets-main` |
-| `.github/workflows/deepseek-harness-rs-merge.yml` | 不对应源码仓（合并组装） | 拉两个中间镜像做 COPY 组装 + apt/rg/entrypoint 层，零 Rust 编译；勾选 build_my 追加构建 `:my` | 最终镜像 `latest` + `<7位SHA>` 双 tag（钉版构建只推短哈希 tag）；可选 `:my` |
+| `.github/workflows/deepseek-harness-rs-build-rs.yml` | aogg/deepseek-harness-rs（Rust 主仓） | 只编译 Rust（`target=artifacts`，零 JS 零 apt），保留全部三层缓存 | 中间镜像 `adockero/deepseek-harness-rs:bin-main`（滚动覆盖） |
+| `.github/workflows/deepseek-harness-rs-build-js.yml` | aogg/deepseek-harness-rs-js（JS 资产仓） | 纯拉取打包三目录（web/dist、plugins、runtime-js），不编译；打包前做 JS_ROOT 必需文件断言 | 中间镜像 `adockero/deepseek-harness-rs-js:assets-main`（滚动覆盖） |
+| `.github/workflows/deepseek-harness-rs-merge.yml` | 不对应源码仓（合并组装） | 拉两个中间镜像做 COPY 组装 + apt/rg/entrypoint 层，零 Rust 编译；勾选 build_my 追加构建 `:my` | 最终镜像 `latest`（滚动覆盖）；勾选 build_my 时追加 `:my` |
 
-手动出镜像的常见路径（均为 workflow_dispatch 手动触发）：
+产物全部为滚动覆盖标签（bin-main / assets-main / latest，每次运行覆盖，无版本标签堆积，用户决策 2026-12-24）。
 
-- 出最新版：工作流 A（rs_ref 留空默认 main）→ 工作流 B（js_ref 留空）→ 工作流 C（rs_sha / js_sha 都留空 = latest 构建）；B 与 A 互不依赖可并行
-- 钉版重建（如 233ba78）：A 输入 rs_ref=`233ba78ad...`（40 位全 SHA）→ C 输入 rs_sha=同值，分钟级完成，替代旧注释式钉版构建步骤
+手动出镜像的常见路径（均为 workflow_dispatch 手动触发，全部输入留空即可、无 SHA 输入；标签策略 2026-12-24 起钉版重建已随版本标签一并取消）：
+
+- 出最新版：工作流 A（rs_ref 留空默认 main）→ 工作流 B（js_ref 留空）→ 工作流 C（输入留空，只剩 build_my 可勾选）；B 与 A 互不依赖可并行
 - 只改 JS：B → C，Rust 侧完全不动
-- my 变体：C 勾选 build_my，基底自动跟随本次刚推送的原装 tag
-- 手动跑 C 不编译 Rust 的前提：`bin-<rs_sha7>` 与 `assets-<js_sha7>` 已在 Docker Hub；缺失时 C 前置检查秒级失败并在日志提示先跑 A 或 B
+- my 变体：C 勾选 build_my，基底恒为本次刚推送的 latest
+- 手动跑 C 不编译 Rust 的前提：`bin-main` 与 `assets-main` 已在 Docker Hub；缺失时 C 前置检查秒级失败并在日志提示先跑 A 或 B
+- 历史版本不可按标签回取（标签策略 2026-12-24：全部为滚动覆盖标签、无版本标签堆积）；镜像内 `/opt/dsh/PACKAGE.json` 的 `version` 字段记录了构建时的源码 7 位短哈希，可用于追溯
 
 缓存 scope 分配：A 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）；C 组装层用独立 `deepseek-harness-rs-merge`；my 用独立 `deepseek-harness-rs-my`；B 不配缓存（无编译层，省配额）。注意 10 GB 是仓库级总配额，scope 只隔离可见性、不隔离配额。
 
