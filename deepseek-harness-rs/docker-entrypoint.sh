@@ -55,10 +55,13 @@ else
 fi
 
 echo "启动 web 服务"
-# rs 的 web 子命令只接受 --host/--port 两个参数：
-#   --host 仅接受 127.0.0.1 / 0.0.0.0（0.0.0.0 官方允许，只打 WARNING），
-#   --port 0-65535。不存在 --no-open/--trusted-host，绝不能拼其他参数，
-#   否则 CLI 直接拒绝启动。默认 0.0.0.0 对容器外暴露；
+# rs 的 web 子命令现已支持：
+#   --host（仅接受 127.0.0.1 / 0.0.0.0，0.0.0.0 官方允许，只打 WARNING）、
+#   --port（0-65535）、--trusted-host（可信主机名）、
+#   --js-dir / --js-url / --js-sha256（JS 资产来源，另有 DSH_JS_DIR / DSH_JS_URL /
+#   DSH_JS_SHA256 环境变量）。其中 --host 0.0.0.0 时远端 Host 仍全部放行
+#   （WebTrustPolicy::for_bind(AllInterfaces) 会 allow_remote_host=true），
+#   容器场景无需额外传 --trusted-host。默认 0.0.0.0 对容器外暴露；
 #   要收紧到本机可用 docker run -e DSH_HOST=127.0.0.1 覆盖。
-# "$@" 透传 docker run 末尾的额外参数（可再挂 web 的合法参数）。
+# "$@" 透传 docker run 末尾的额外参数（可透传上面的合法 web 参数）。
 exec deepseek-harness-rs web --host "${DSH_HOST:-0.0.0.0}" --port "${DSH_PORT:-3080}" "$@"
