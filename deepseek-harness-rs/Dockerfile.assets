@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+# ============================================================
+# JS 资产中间镜像 Dockerfile（B 工作流专用，计划文档条目 11）
+# 构建上下文 = B 工作流 checkout 出来的 JS 资产仓库根目录。
+# 只打包不编译：三个目录按 JS_ROOT 约定原样进层（对照主 Dockerfile 的 JS_ROOT 注释）：
+#   - web/dist   ：index.html、plugins/manifest.json、assets 等
+#   - plugins    ：<pkg>/package.json + lib/client.js（内置 8 插件）
+#   - runtime-js ：runner.cjs、computer-js.cjs、acorn.cjs、browser-video.js（必需项）
+# 镜像体积约等于三目录体积（FROM scratch 无基底无工具链）。
+# 消费方：合并工作流 C 的 Dockerfile.merge（COPY --from=assets）。
+# ============================================================
+FROM scratch
+
+COPY web/dist /web/dist
+COPY plugins /plugins
+COPY runtime-js /runtime-js

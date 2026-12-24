@@ -12,8 +12,8 @@
 ## adockero/deepseek-harness-rs:233ba78 镜像标签（源码编译原装）
 
 - `adockero/deepseek-harness-rs:233ba78` - 从 fork 源码 commit `233ba78`（= `233ba78ad437f2293a1ff590ca513e5087a07ad4`，历史上游 main HEAD，2026-10-19）编译的原装镜像（rust:1.97 + cargo-chef 编译 + debian:trixie-slim 运行）
-- `adockero/deepseek-harness-rs:latest` - 默认在构建时把主仓 `main` 与 JS 仓 `main` 解析为当次最新 commit 再构建：编译 `dsh` 二进制、取 `config/agent-presets`，并从 JS 仓拉取 `web/dist`、内置 8 插件与 `runtime-js`
-- 换源码版本 = 改 Dockerfile 里 `ARGS_DSH_RS_REF` / `ARGS_DSH_JS_REF`（分支名或 40 位全 SHA）与 workflow 的 tags/build-args；按 SHA 构建时 tag 名用短哈希。workflow 会先把 `main` 分支解析成 40 位 commit SHA 再传给 `ARGS_DSH_RS_REF` / `ARGS_DSH_JS_REF`（本地手工构建可继续直接传 `main` 或 SHA）；GHA 缓存 scope 为 `deepseek-harness-rs`，首次切换 scope 或修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟
+- `adockero/deepseek-harness-rs:latest` - 由「合并组装工作流」在构建时把主仓 `main` 与 JS 仓 `main` 解析为当次最新 commit 再组装：`dsh` 二进制与 `config/agent-presets` 来自 Rust 编译中间镜像、`web/dist` / 内置 8 插件 / `runtime-js` 来自 JS 资产中间镜像，合并阶段全程零 Rust 编译（详见下方「构建流程」小节）
+- 换源码版本 = 先跑对应工作流出中间镜像，再跑合并组装工作流并按需传 40 位全 SHA（留空 = latest 构建；填 SHA = 钉版构建，只推短哈希 tag）；本地手工 `docker build`（传 `main` 或 SHA）仍然支持，行为同旧一体化构建
 
 ### 构建参数（build-args）
 
@@ -22,10 +22,30 @@
 | `ARGS_DSH_RS_REPO` | `https://github.com/aogg/deepseek-harness-rs.git` | 主 Rust 仓库，提供 `dsh` 二进制与 `config/agent-presets` |
 | `ARGS_DSH_RS_REF` | `main` | 主 Rust 仓库 ref（分支名 / commit SHA / tag）；workflow 会先把 `main` 解析为 40 位 commit SHA 再传入，本地手工构建可直接传 `main` 或 SHA |
 | `ARGS_DSH_JS_REPO` | `https://github.com/aogg/deepseek-harness-rs-js.git` | 独立 JS 资产仓库，提供 `JS_ROOT` 布局的 `web/dist`、`plugins` 与 `runtime-js` |
-| `ARGS_DSH_JS_REF` | `main` | JS 仓库 ref；该仓库无 tag，请用分支名或 commit SHA；workflow 同样先解析 `main` 为 40 位 commit SHA 再传入 |
+| `ARGS_DSH_JS_REF` | `main` | JS 仓库 ref；该仓库无 tag，请用分支名或 commit SHA。仅本地手工构建使用；CI 路径下 JS 资产由工作流 B 的 assets 中间镜像提供，合并工作流不再传该参数 |
 | `ARGS_CARGO_JOBS` | `4` | cargo 并行作业数（默认对齐 GitHub Actions 4 核） |
 
-GHA 缓存 scope 固定为 `deepseek-harness-rs`：首次切换 scope 或修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟。
+工作流 A（Rust 编译，`deepseek-harness-rs-build-rs.yml`）的缓存 scope 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）：修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟；其余工作流的 scope 分配见下方「构建流程」小节。
+
+### 构建流程（GitHub Actions 三工作流拆分）
+
+2026-12-24 起，镜像构建从单一工作流拆为三个，旧一体化工作流 `deepseek-harness-rs.yml` 已删除（文件在 git 历史中可随时恢复）：
+
+| 工作流文件 | 对应仓库 | 职责 | 产物 |
+|------|------|------|------|
+| `.github/workflows/deepseek-harness-rs-build-rs.yml` | aogg/deepseek-harness-rs（Rust 主仓） | 只编译 Rust（`target=artifacts`，零 JS 零 apt），保留全部三层缓存 | 中间镜像 `adockero/deepseek-harness-rs:bin-<7位SHA>` + 滚动 `bin-main` |
+| `.github/workflows/deepseek-harness-rs-build-js.yml` | aogg/deepseek-harness-rs-js（JS 资产仓） | 纯拉取打包三目录（web/dist、plugins、runtime-js），不编译；打包前做 JS_ROOT 必需文件断言 | 中间镜像 `adockero/deepseek-harness-rs-js:assets-<7位SHA>` + 滚动 `assets-main` |
+| `.github/workflows/deepseek-harness-rs-merge.yml` | 不对应源码仓（合并组装） | 拉两个中间镜像做 COPY 组装 + apt/rg/entrypoint 层，零 Rust 编译；勾选 build_my 追加构建 `:my` | 最终镜像 `latest` + `<7位SHA>` 双 tag（钉版构建只推短哈希 tag）；可选 `:my` |
+
+手动出镜像的常见路径（均为 workflow_dispatch 手动触发）：
+
+- 出最新版：工作流 A（rs_ref 留空默认 main）→ 工作流 B（js_ref 留空）→ 工作流 C（rs_sha / js_sha 都留空 = latest 构建）；B 与 A 互不依赖可并行
+- 钉版重建（如 233ba78）：A 输入 rs_ref=`233ba78ad...`（40 位全 SHA）→ C 输入 rs_sha=同值，分钟级完成，替代旧注释式钉版构建步骤
+- 只改 JS：B → C，Rust 侧完全不动
+- my 变体：C 勾选 build_my，基底自动跟随本次刚推送的原装 tag
+- 手动跑 C 不编译 Rust 的前提：`bin-<rs_sha7>` 与 `assets-<js_sha7>` 已在 Docker Hub；缺失时 C 前置检查秒级失败并在日志提示先跑 A 或 B
+
+缓存 scope 分配：A 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）；C 组装层用独立 `deepseek-harness-rs-merge`；my 用独立 `deepseek-harness-rs-my`；B 不配缓存（无编译层，省配额）。注意 10 GB 是仓库级总配额，scope 只隔离可见性、不隔离配额。
 
 换 JS 仓库或版本（例如钉 JS 仓 commit SHA）示例：
 
@@ -123,7 +143,8 @@ docker exec deepseek-harness-rs \
 
 1. **cargo-chef 依赖分层**：依赖清单（recipe.json，只随 Cargo.lock 变化）单独成层，`cook` 层把 dsh-host-cli 闭包内的全部依赖预编译掉；Cargo.lock 不变时该层直接缓存命中，源码改动只重编译自有 crate。`cook -p dsh-host-cli` 已实测可正确限定编译范围（编译列表无任何 GTK4 系依赖）
 2. **BuildKit cache mount + 镜像层 target**：cargo 下载缓存（registry）用显式 id `dsh-rs-cargo-registry` 的 cache mount 跨构建持久化（实测 crates.io 下载约 3 秒）；target 编译产物改为放镜像层（`ENV CARGO_TARGET_DIR=/build/target`，不再用 cache mount，因为 cache mount 内容不进镜像层、`cache-to: type=gha` 导不出去），cook 与 build 共用该目录，cook 命中的依赖产物可在 build 阶段复用
-3. **GitHub Actions gha 缓存**：workflow 用 `docker/setup-buildx-action`（gha 缓存后端必需 docker-container 驱动）+ 显式 `cache-from/cache-to: type=gha,mode=max,scope=deepseek-harness-rs`，把上面两层缓存远端持久化，每次 CI 构建直接复用。latest 步骤会先把主仓与 JS 仓的 `main` 解析成 40 位 commit SHA 再传 `build-args`：源码变了缓存键必变会重新拉取，源码没变则复用缓存，避免 BuildKit 把 `fetch origin main` 缓存命中而跳过拉取导致用到旧源码
+3. **GitHub Actions gha 缓存**：workflow 用 `docker/setup-buildx-action`（gha 缓存后端必需 docker-container 驱动）+ 显式 `cache-from/cache-to: type=gha,mode=max,scope=deepseek-harness-rs`，把上面两层缓存远端持久化，每次 CI 构建直接复用。构建前会先把源码 ref 归一化成 40 位 commit SHA 再传 `build-args`：源码变了缓存键必变会重新拉取，源码没变则复用缓存，避免 BuildKit 把 `fetch origin main` 缓存命中而跳过拉取导致用到旧源码
+4. **防御性加固（2026-12-24）**：基底镜像按 digest 钉版（`rust:1.97@sha256:b1b3c9c0...`，多架构 manifest 口径，2026-12-24 现场采集；上游重建 `rust:1.97` 标签不再悄悄打穿全部缓存键、触发约 12 分钟全量冷编译）；`ENV CARGO_INCREMENTAL=0` 显式关增量编译（release 档默认已关，此为防配置漂移：避免 incremental 产物混进 target 层、随 mode=max 导出推高缓存体积被逐出）；cargo 网络参数 `CARGO_NET_RETRY=10` / `CARGO_HTTP_TIMEOUT=120` / `CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse` 作弱网余量（ENV 不改变编译缓存键）
 
 2026-12-18 首跑实测（GitHub 托管 runner，gha 缓存为空的冷编译），单 job 14 分 30 秒：
 

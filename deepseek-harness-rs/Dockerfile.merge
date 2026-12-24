@@ -1,0 +1,89 @@
+# syntax=docker/dockerfile:1
+# ============================================================
+# deepseek-harness-rs 合并组装 Dockerfile（C 工作流专用，计划文档条目 12）
+# bin 与 assets 两个中间镜像由 A / B 工作流各自产出并推送 Docker Hub，
+# 本文件经 buildx named context（build-contexts: bin=..., assets=...）引用它们，
+# 只做 COPY 组装 + apt/rg/entrypoint 层，全程零 cargo 编译。
+# 层与行号对照 deepseek-harness-rs/Dockerfile final 阶段（逐行映射见计划文档条目 12）。
+# docker-entrypoint.sh 仍由 dockerfiles 仓库构建上下文提供（同原 Dockerfile，
+# context=./deepseek-harness-rs），entrypoint 改动只重跑 C。
+# ============================================================
+FROM debian:trixie-slim
+
+ENV DSH_HOME=/root/.dsh \
+    DSH_PORT=3080 \
+    PATH="/opt/dsh:${PATH}"
+
+# 运行时依赖层：与原 Dockerfile 逐字一致（层键稳定，gha 缓存可命中）
+# - git                ：`plugin add github:owner/repo#<commit>` 内部就是 git clone/fetch（rs 安装器自实现）
+# - ca-certificates/curl：HTTPS 与健康检查、下载钉版 rg
+# - bubblewrap         ：rs 版会话内执行命令走 bwrap 沙箱，不装会话执行命令功能缺失
+# - ripgrep            ：PATH 兜底。rs 找 rg 优先 <exe目录>/runtime/search/rg，
+#                        找不到才回退 PATH——apt 的 ripgrep（trixie 14.1.1）作后备
+# - nodejs             ：TS code 模式运行时依赖 node（trixie 20.19.2），非必需但不装缺功能；
+#                        注意源码编译版不带官方 release 的 runtime/node，node 只能来自系统包
+# - procps/tree/openssh-client/rsync：对齐 node 版参考的基础排障与远程工作区工具
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates bubblewrap curl ripgrep nodejs procps tree openssh-client rsync \
+    && git config --global core.autocrlf false \
+    && git config --global core.safecrlf false \
+    && git config --global --add safe.directory '*' \
+    && rm -rf /var/lib/apt/lists/*
+
+# 主二进制：来自 A 工作流 bin 中间镜像（来源 = named context bin）
+COPY --from=bin /buildout/dsh /opt/dsh/deepseek-harness-rs
+RUN chmod +x /opt/dsh/deepseek-harness-rs
+
+# 网页前端成品：来自 B 工作流 assets 中间镜像（原 final 阶段同落点 /opt/dsh/web/dist）
+COPY --from=assets /web/dist /opt/dsh/web/dist
+
+# 智能体预设：来自 bin 中间镜像（Rust 仓源码树文件，与原 final 阶段同落点）
+COPY --from=bin /config/agent-presets /opt/dsh/config/agent-presets
+
+# 内置 8 插件：来自 assets 中间镜像（dsh-artifacts / dsh-auto-review / dsh-better-sidebar /
+# dsh-context-jump / dsh-schedule / dsh-sidebar-workbench-suite / dsh-time-context /
+# dsh-voice-input；rs 启动时 materialize_bundled 同步进 profile 的 node_modules）
+COPY --from=assets /plugins /opt/dsh/plugins
+
+# 运行时内核 4 脚本：来自 assets 中间镜像；缺失会被主仓 js_bundle.rs 的 validate_root
+# 强制校验拦下（B 工作流的 JS_ROOT 断言已前移到构建期兜底）
+COPY --from=assets /runtime-js /opt/dsh/runtime-js
+
+# 钉版 rg：与原 Dockerfile 逐字一致（musl 静态链接 15.2.0，失败降级 apt ripgrep，不炸构建）
+RUN mkdir -p /opt/dsh/runtime/search; \
+    ( curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 -o /tmp/rg.tar.gz \
+       https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz \
+      && tar -xzf /tmp/rg.tar.gz -C /tmp \
+      && mv /tmp/ripgrep-15.2.0-x86_64-unknown-linux-musl/rg /opt/dsh/runtime/search/rg \
+      && chmod +x /opt/dsh/runtime/search/rg \
+      && rm -rf /tmp/rg.tar.gz /tmp/ripgrep-15.2.0-x86_64-unknown-linux-musl ) \
+    || echo "[rg] github release 下载失败，继续用 apt 的 ripgrep（PATH 兜底，功能兼容）"
+
+# 打包元信息用的主仓 ref：C 工作流固定传 40 位 commit SHA（放 apt 后，换 ref 只让
+# PACKAGE.json 这一层失效，不连累 apt 装包层——与原 Dockerfile 同款考量）
+ARG ARGS_DSH_RS_REF=main
+
+# 打包元信息（release 根目录的大写 PACKAGE.json 同款字段；故意小写不作为 node anchor）。
+# version 用源码 ref 的前 7 位（cut 而非 bash 子串切片，RUN 的默认 shell 是 dash）：
+# 传 40 位 commit SHA 时即 7 位短哈希、与镜像 tag 一一对应。
+RUN printf '%s\n' \
+        '{' \
+        '  "name": "deepseek-harness-rs",' \
+        '  "version": "'"$(printf '%s' "${ARGS_DSH_RS_REF}" | cut -c1-7)"'",' \
+        '  "host": "deepseek-harness-rs"' \
+        '}' > /opt/dsh/PACKAGE.json
+
+# 入口脚本：构建上下文同 ./deepseek-harness-rs（与原 Dockerfile 一致）
+COPY docker-entrypoint.sh /docker-entrypoint.sh
+# git 提交的文件 mode 不保证可执行位，显式 chmod 保证 ENTRYPOINT 能跑
+RUN chmod +x /docker-entrypoint.sh
+
+VOLUME [ "$DSH_HOME" ]
+
+EXPOSE 3080
+
+# 健康检查（与原 Dockerfile 同款注释态，暂不启用，保持两文件可逐行对照）
+# HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+#     CMD curl -fsS --noproxy '*' "http://127.0.0.1:${DSH_PORT}/" >/dev/null || exit 1
+
+ENTRYPOINT ["/docker-entrypoint.sh"]

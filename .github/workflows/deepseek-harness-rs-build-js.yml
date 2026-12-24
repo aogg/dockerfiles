@@ -1,0 +1,81 @@
+name: deepseek-harness-rs-打包JS资产中间镜像
+
+# ============================================================
+# 工作流 B：纯拉取打包 JS 资产仓，产物 = assets 中间镜像（计划文档条目 11）。
+# 不编译任何东西：runner 直连 github（境外机房，不经跨境代理），无需六次重试；
+# 合并工作流 C 经 Dockerfile.merge 的 COPY --from=assets 消费本产物。
+# tags：assets-<7位SHA> 按版本精确回取；assets-main 滚动标签始终指向最新 main 产物。
+# 不配 type=gha 缓存：无编译层，COPY 层键随 js_sha 变化，缓存无收益，省配额
+# （计划文档条目 16 的 scope 表）。
+# ============================================================
+on:
+  workflow_dispatch:
+    inputs:
+      js_ref:
+        description: 'JS 资产仓 ref：40 位 commit SHA 或分支名（默认 main）'
+        required: false
+        default: 'main'
+
+jobs:
+
+  build-assets:
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: 更新代码（dockerfiles 仓库，取 Dockerfile.assets）
+      # 使用action库  actions/checkout获取源码
+      uses: actions/checkout@v3
+
+    # 拉取 JS 资产仓库到子目录（action 库 actions/checkout 支持取其他仓库）
+    - name: 拉取 JS 资产仓库
+      uses: actions/checkout@v3
+      with:
+        repository: aogg/deepseek-harness-rs-js
+        ref: ${{ inputs.js_ref }}
+        path: js-src
+
+    - name: 设置 buildx
+      uses: docker/setup-buildx-action@v2
+
+    -
+      name: 登录 Docker Hub
+      uses: docker/login-action@v2
+      with:
+        username: adockero
+        password: ${{ secrets.PASSWORD }}
+
+    # checkout 到手的树反查精确 40 位 SHA（分支名与 SHA 两种输入天然统一）
+    - name: 归一化 js_ref 为 commit SHA
+      id: refs
+      run: |
+        cd js-src
+        JS_SHA=$(git rev-parse HEAD)
+        echo "js_sha=${JS_SHA}" >> "$GITHUB_OUTPUT"
+        echo "js_sha7=$(printf '%s' "${JS_SHA}" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+    # JS_ROOT 必需项断言（主 Dockerfile 注释口径：runtime-js 4 脚本缺失会在运行时
+    # 被 validate_root 拦下，这里前移到构建期，防止残缺 assets 镜像被 C 消费后才爆）
+    - name: JS_ROOT 断言
+      run: |
+        cd js-src
+        test -f web/dist/index.html
+        test -f web/dist/plugins/manifest.json
+        for f in runner.cjs computer-js.cjs acorn.cjs browser-video.js; do
+          test -f "runtime-js/${f}"
+        done
+
+    # 只打包不编译：三个目录按 JS_ROOT 约定原样进层（对照主 Dockerfile 注释口径）
+    - name: 打包 assets 中间镜像
+      uses: docker/build-push-action@v3
+      with:
+        # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
+        tags: |
+          adockero/deepseek-harness-rs-js:assets-${{ steps.refs.outputs.js_sha7 }}
+          adockero/deepseek-harness-rs-js:assets-main
+        # Path to the Dockerfile (Default is '{path}/Dockerfile')
+        context: ./js-src
+        file: "./deepseek-harness-rs/Dockerfile.assets"
+        push: true
+        # B 无编译层，不配 type=gha 缓存（计划文档条目 16 的 scope 表）
+        # Adds labels with git repository information to the built image
+        labels: true

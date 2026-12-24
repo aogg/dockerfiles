@@ -30,13 +30,36 @@
 # 用 rust:1.97（bookworm，glibc 2.36）：官方镜像自带 rustup/cargo/gcc/git/ca-certificates，
 # 不用再装编译工具链。bookworm 的 glibc 比 final 阶段 trixie（2.41）更老，
 # 编译产物对 glibc 的要求只会更低，拿到 trixie 上运行没有问题。
-FROM rust:1.97 AS chef
+# ---------- 基底按 digest 钉版（多架构 manifest 口径，计划条目 05） ----------
+# digest 于 2026-12-24 经 Docker Hub registry API 现场采集（与
+# `docker buildx imagetools inspect rust:1.97` 同口径，OCI index 清单）；钉多架构
+# manifest digest，linux/amd64 等各平台镜像随该清单固定（当时 linux/amd64 单平台
+# digest = sha256:4277ce860337f6cfa1b679891bbf689a447f4b3f4f55701742614ad31321cee7）。
+# 换 Rust 版本 = 重新采集并替换本行，变化显式走 git 评审；基底 digest 不变时其后
+# 所有层缓存键稳定，杜绝上游悄悄重建 rust:1.97 标签导致全缓存作废（约 12 分钟冷编译）。
+FROM rust:1.97@sha256:b1b3c9c0d921d7fa0a6d1f9ec7e4eab87f8c8ec97644c3d791450f131dec813f AS chef
 
 # rust-toolchain.toml 钉了 1.97.1；rust:1.97 镜像默认 toolchain 可能是 1.97.0，
 # 这里显式把 default 设为 1.97.1：planner 的 prepare、builder 的 cook 都发生在
 # 没有 rust-toolchain.toml 的目录里，不设 default 会退回 1.97.0，
 # 与 build 阶段（源码目录里 toml 生效 = 1.97.1）工具链不一致会让缓存作废重编。
 RUN rustup default 1.97.1 && rustc --version
+
+# ---------- 关增量编译：target 镜像层不含 incremental 目录（计划条目 04） ----------
+# cook 与 build 均为 --release（cargo 对 release 档默认已关增量），此行是显式声明：
+# 防上游 profile 显式开启增量、或将来改 dev 档时，增量产物混进 target 镜像层、
+# 随 cache-to: type=gha,mode=max 导出后推高缓存体积被 LRU（最近最少使用淘汰）逐出。
+# 不用 RUSTFLAGS=-C incremental=no：那会改变全部编译单元的缓存键，一次性全量重编；
+# CARGO_INCREMENTAL 是 cargo 层面的开关，不改动 rustc 参数集，fingerprint 不漂移。
+ENV CARGO_INCREMENTAL=0
+
+# ---------- cargo 网络健壮性参数（弱网余量声明，计划条目 07） ----------
+# crates.io 下载实测约 3 秒且稳定（见文件头注释），此块是弱网余量，非必要项：
+# sparse 为 cargo 1.70+ 默认协议，显式声明防基底默认值漂移；
+# ENV 不改变编译缓存键（cargo fingerprint 输入不含它们），插入不影响层命中。
+ENV CARGO_NET_RETRY=10 \
+    CARGO_HTTP_TIMEOUT=120 \
+    CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 # ---------- 限 CPU（宿主机实测补充）：限制 cargo 并行作业数 ----------
 # cook 与 build 归根结底都是 cargo 在编译，读 CARGO_BUILD_JOBS 环境变量即可
@@ -163,6 +186,23 @@ RUN --mount=type=cache,id=dsh-rs-cargo-registry,target=/usr/local/cargo/registry
 # 网页前端成品（web/dist）、内置 8 个插件（plugins）与运行时内核（runtime-js）
 # 已全部拆到独立 JS 资产仓库，由下面独立的 js 阶段拉取现成文件、在 final 阶段
 # 直接 COPY——rs 仓库里的 vite 构建跑不通，绝不要试图自己构建前端。
+
+# ---------- 阶段三·B：artifacts，工作流 A 的中间镜像目标（计划条目 10） ----------
+# 供合并工作流 C 经 buildx named context 消费（Dockerfile.merge 的 COPY --from=bin）。
+# 放在 builder 之后、js 之前：artifacts 只引用 builder（向前无引用），
+# 且不带 --target 的默认构建目标仍保持为文件最后的 final 阶段（本地 docker build 行为不变）。
+# 只承载 Rust 仓两样产物，FROM scratch 无工具链无 apt，体积约等于产物本身：
+#   - /buildout/dsh          ：编译二进制（builder 已 cp，见上方 build 层）
+#   - /config/agent-presets  ：智能体预设（主仓 git 跟踪文件，final 阶段同源 COPY）
+# docker-entrypoint.sh 不进 bin 镜像：它由 dockerfiles 仓库构建上下文提供
+# （final 阶段 COPY docker-entrypoint.sh 行为不变），entrypoint 改动只重跑 C，
+# 不应触发 Rust 编译工作流 A。
+# 以 target=artifacts 构建时 js 与 final 阶段无依赖边、不参与执行——零 JS 零 apt；
+# chef/planner/builder 前缀层与 final 构建完全同键，存量 gha 缓存直接命中。
+FROM scratch AS artifacts
+
+COPY --from=builder /buildout/dsh /buildout/dsh
+COPY --from=builder /src/dsh-rs/config/agent-presets /config/agent-presets
 
 # ---------- 阶段四：js，独立拉取 JS 资产仓库（开发即运行布局） ----------
 # JS_ROOT 目录约定（来自 https://github.com/aogg/deepseek-harness-rs-js）：
