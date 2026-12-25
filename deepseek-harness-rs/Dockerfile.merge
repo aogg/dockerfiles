@@ -34,8 +34,8 @@ RUN apt-get update \
 COPY --from=bin /buildout/dsh /opt/dsh/deepseek-harness-rs
 RUN chmod +x /opt/dsh/deepseek-harness-rs
 
-# 网页前端成品：来自 B 工作流 assets 中间镜像（原 final 阶段同落点 /opt/dsh/web/dist）
-COPY --from=assets /web/dist /opt/dsh/web/dist
+# 网页前端成品：来自 B 工作流 assets 中间镜像（原 final 阶段同落点 /opt/dsh/dist/web）
+COPY --from=assets /dist/web /opt/dsh/dist/web
 
 # 智能体预设：来自 bin 中间镜像（Rust 仓源码树文件，与原 final 阶段同落点）
 COPY --from=bin /config/agent-presets /opt/dsh/config/agent-presets

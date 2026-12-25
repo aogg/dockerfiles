@@ -3,13 +3,13 @@
 # DeepSeek Harness Rust（deepseek-harness-rs）——源码编译原装镜像
 # 基于 https://github.com/aogg/deepseek-harness-rs （qiu7824 官方仓库的 aogg fork，
 # fork 不带 tag，默认用 main 分支，也兼容 40 位 commit SHA / 官方 tag）源码自行编译；
-# Web 前端（web/dist）、内置 8 插件（plugins）与运行时内核（runtime-js）已全部拆分到
+# Web 前端（dist/web）、内置 8 插件（plugins）与运行时内核（runtime-js）已全部拆分到
 # 独立 JS 资产仓库 https://github.com/aogg/deepseek-harness-rs-js （同样不带 tag，
 # 默认 main 分支，也兼容 commit SHA），主 Rust 仓库已不再跟踪任何 JS，只提供
 # 编译产物 dsh 与 config/agent-presets；本镜像在独立 js 阶段拉取 JS 仓库并在镜像内
-# 构建 web/dist 与侧栏 vendor（js 仓 08060a0 起构建产物不入库，链路见 build-js-assets.sh），
+# 构建 dist/web 与侧栏 vendor（js 仓 08060a0 起构建产物不入库，链路见 build-js-assets.sh），
 # 按 JS_ROOT 目录约定放在 /opt/dsh 下（与可执行文件邻接，dsh web 默认即可发现），
-# 即 /opt/dsh/web/dist + /opt/dsh/plugins + /opt/dsh/runtime-js。
+# 即 /opt/dsh/dist/web + /opt/dsh/plugins + /opt/dsh/runtime-js。
 # 与 node 版 deepseek-harness 的差异：
 #   - web 入口为 `deepseek-harness-rs web --host <h> --port <p>`，
 #     --host 官方就接受 0.0.0.0（只打 WARNING），不需要 node 版那套
@@ -24,12 +24,11 @@
 #     这样 cache-to: type=gha 才能导出、下次构建才能从缓存恢复，
 #     让 cook 命中且源码未变时依赖产物可复用
 #   - JS 仓库单独成阶段（js）：只随 ARGS_DSH_JS_REPO/ARGS_DSH_JS_REF（换 JS 源码）
-#     或 ARGS_DSH_UPSTREAM_REPO/ARGS_DSH_UPSTREAM_REF（换上游前端工程）变化重新
-#     构建，不触发 Rust 依赖编译层失效（主仓与 JS 仓缓存互不影响）。js 资产仓
-#     08060a0 起 web/dist 与侧栏 vendor 5 文件不再入库，本阶段不再只是拉取——
-#     由共享脚本 build-js-assets.sh 在镜像内完成「上游 workspace 构建 web/dist
-#     + 运行时插件同步 + fork 补丁 + vendor 资源 + JS_ROOT 断言」全链（脚本由
-#     Dockerfile.assets 与本文件复用，链路细节见脚本头注释）
+#     变化重新构建，不触发 Rust 依赖编译层失效（主仓与 JS 仓缓存互不影响）。js 资产仓
+#     08060a0 起 dist/web 与侧栏 vendor 5 文件不再入库，本阶段不再只是拉取——
+#     由共享脚本 build-js-assets.sh 在镜像内用 js 仓自带的 vendor/deepseek-harness
+#     源码完成「npm ci + npm run build 产 dist/web + 侧栏 vendor 资源 + 重算 manifest
+#     rev + JS_ROOT 断言」全链（脚本由 Dockerfile.assets 与本文件复用，链路细节见脚本头注释）
 # ============================================================
 
 # ---------- 阶段一：chef，装 cargo-chef 与统一工具链 ----------
@@ -189,10 +188,10 @@ RUN --mount=type=cache,id=dsh-rs-cargo-registry,target=/usr/local/cargo/registry
  && cp /build/target/release/dsh /buildout/dsh
 
 # 智能体预设（config/agent-presets）仍是主 Rust 仓库里 git 跟踪的现成文件，直接 COPY；
-# 网页前端成品（web/dist）、内置 8 个插件（plugins）与运行时内核（runtime-js）
-# 已全部拆到独立 JS 资产仓库，由下面独立的 js 阶段拉取并构建（web/dist 与侧栏
+# 网页前端成品（dist/web）、内置 8 个插件（plugins）与运行时内核（runtime-js）
+# 已全部拆到独立 JS 资产仓库，由下面独立的 js 阶段拉取并构建（dist/web 与侧栏
 # vendor 5 文件 08060a0 起不入库，构建在 js 阶段镜像内完成）、在 final 阶段
-# 直接 COPY——注意构建链用的是 js 资产仓 + 上游 monorepo workspace，与 rs 仓库无关。
+# 直接 COPY——构建链只用 js 资产仓自带的 vendor 源码（npm run build），与 rs 仓库无关。
 
 # ---------- 阶段三·B：artifacts，工作流 A 的中间镜像目标（计划条目 10） ----------
 # 供合并工作流 C 经 buildx named context 消费（Dockerfile.merge 的 COPY --from=bin）。
@@ -211,10 +210,10 @@ FROM scratch AS artifacts
 COPY --from=builder /buildout/dsh /buildout/dsh
 COPY --from=builder /src/dsh-rs/config/agent-presets /config/agent-presets
 
-# ---------- 阶段四：js，拉取 JS 资产仓库并构建 web/dist/vendor（开发即运行布局） ----------
+# ---------- 阶段四：js，拉取 JS 资产仓库并在其检出目录内独立构建 dist/web/vendor（开发即运行布局） ----------
 # JS_ROOT 目录约定（来自 https://github.com/aogg/deepseek-harness-rs-js）：
-#   web/dist/index.html、web/dist/plugins/manifest.json、web/dist/plugins/*.js、
-#   web/dist/assets/*、plugins/<pkg>/package.json + lib/client.js、
+#   dist/web/index.html、dist/web/plugins/manifest.json、dist/web/plugins/*.js、
+#   dist/web/assets/*、plugins/<pkg>/package.json + lib/client.js、
 #   runtime-js/runner.cjs、runtime-js/computer-js.cjs、runtime-js/acorn.cjs、
 #   runtime-js/browser-video.js（另附 runtime-js/ACORN-LICENSE）
 # 其中 runtime-js 的 4 个运行时内核脚本已随 JS 仓库分发，是 JS_ROOT 的必需项
@@ -222,9 +221,9 @@ COPY --from=builder /src/dsh-rs/config/agent-presets /config/agent-presets
 # 仓库里的 installer/native-install-upgrade.cjs 只被 Windows 打包脚本使用，
 # 运行时不需要，镜像不复制。
 # 与主仓同样用 fetch --depth 1 + checkout --detach FETCH_HEAD，兼容分支名 / commit SHA；
-# 独立阶段保证只换 JS ref 或上游 ref 时 Rust 的 recipe/cook/build 层全命中，反之亦然。
+# 独立阶段保证只换 JS ref 时 Rust 的 recipe/cook/build 层全命中，反之亦然。
 # 基底从 chef（rust 镜像）换成 node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f：
-# rust 镜像没有 node/pnpm/python3，js 资产仓 08060a0 起 web/dist 必须真正构建
+# rust 镜像没有 node/npm/python3，js 资产仓 08060a0 起构建产物必须真正构建
 # （链路见 build-js-assets.sh），node 镜像才是正确基底；digest 于 2026-12-24 经
 # Docker Hub registry API 现场采集（OCI index 多架构清单），与 Dockerfile.assets
 # 的构建阶段同基底，换 node 版本 = 重新采集替换两处，显式走 git 评审。
@@ -250,16 +249,8 @@ RUN set -eux; \
     [ "${ok}" = 1 ]; \
     git -C /src/dsh-js checkout --detach FETCH_HEAD
 
-# 上游 monorepo 与 ref（构建 web/dist 的 workspace 环境，默认 master 滚动）：
-# patch_optional_plugin_boot.py 的契约断言锚定上游 client-web 源码的压缩产物
-# 签名，上游漂移到契约断裂时把本参数改钉已验证的 40 位 commit SHA。
-# ARG 放在 fetch 之后、构建 RUN 之前：换上游 ref 只让构建层失效，不重拉 JS 仓。
-ARG ARGS_DSH_UPSTREAM_REPO=https://github.com/deepseek-ai/deepseek-harness.git
-ARG ARGS_DSH_UPSTREAM_REF=master
-
-# 构建依赖：python3（patch 与 vendor 脚本标准库实现）；node/npm/corepack 基底自带，
-# git/ca-certificates bookworm 变体自带（本阶段不用 apt 装过别的，独立小层换上游
-# ref 不失效、镜像 tag 重建时若 digest 未变整层命中）。
+# 构建依赖：python3（patch 与 vendor 脚本标准库实现）；node/npm 基底自带，
+# git/ca-certificates bookworm 变体自带（独立小层，镜像 tag 重建时若 digest 未变整层命中）。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
@@ -267,17 +258,12 @@ RUN apt-get update \
 # 共享构建链脚本：与 Dockerfile.assets 复用同一文件（构建上下文 = 本目录，
 # 工作流 A/C 的 context 即 ./deepseek-harness-rs，天然包含）。
 COPY build-js-assets.sh /build-js-assets.sh
-# dist/plugins 基底（fork 上一次入库的 web/dist/plugins，manifest.json + 53 个 js）：
-# 官方 vite 产物无 dist/plugins，build:runtime-plugins 需要 manifest 预先存在，
-# 且其中 13 个上游侧 js 在 fork 源码里没有——兜底铺入，fork 源文件随后覆盖同名。
-COPY runtime-plugins-base /base/runtime-plugins-base
 
-# 执行构建链：pnpm store 与 npm 缓存挂 cache mount（lockfile 不变时依赖零下载，
-# 换 JS ref / 上游 ref 不连累依赖下载层）；链路末尾自带 JS_ROOT 必需项断言与
+# 执行构建链：npm 缓存挂 cache mount（lockfile 不变时依赖命中缓存零下载，
+# 换 JS ref 不连累依赖下载层）；链路末尾自带 JS_ROOT 必需项断言与
 # manifest 一致性校验，残缺产物不会进 final 阶段。
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    --mount=type=cache,target=/root/.npm \
-    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" /base/runtime-plugins-base
+RUN --mount=type=cache,target=/root/.npm \
+    bash /build-js-assets.sh /src/dsh-js
 
 # ---------- 阶段五：final，运行时镜像 ----------
 FROM debian:trixie-slim
@@ -307,10 +293,10 @@ RUN apt-get update \
 COPY --from=builder /buildout/dsh /opt/dsh/deepseek-harness-rs
 RUN chmod +x /opt/dsh/deepseek-harness-rs
 
-# 网页前端成品：来自独立 JS 仓库的 web/dist，放到可执行文件邻接目录 /opt/dsh/web/dist。
+# 网页前端成品：来自独立 JS 仓库的 dist/web（新布局），放到可执行文件邻接目录 /opt/dsh/dist/web。
 # 与下面的 /opt/dsh/plugins、/opt/dsh/runtime-js 共同构成 JS_ROOT=/opt/dsh
 # （默认即 <exe 同目录>），dsh web 无需额外的 --js-dir / DSH_JS_DIR 即可发现 JS 资产。
-COPY --from=js /src/dsh-js/web/dist /opt/dsh/web/dist
+COPY --from=js /src/dsh-js/dist/web /opt/dsh/dist/web
 
 # 智能体预设：5 个预设（源码约定 <exe 同目录>/config/agent-presets）
 COPY --from=builder /src/dsh-rs/config/agent-presets /opt/dsh/config/agent-presets
@@ -324,7 +310,7 @@ COPY --from=js /src/dsh-js/plugins /opt/dsh/plugins
 # 运行时内核（来自独立 JS 仓库的 JS_ROOT/runtime-js）：
 # 4 个脚本（runner.cjs、computer-js.cjs、acorn.cjs、browser-video.js）随 JS 仓库
 # 分发，是 JS_ROOT 的必需项——主仓 js_bundle.rs 的 validate_root 强制校验，
-# 缺了 dsh web 启动直接报错；与 web/dist、plugins 一样放可执行文件邻接目录。
+# 缺了 dsh web 启动直接报错；与 dist/web、plugins 一样放可执行文件邻接目录。
 COPY --from=js /src/dsh-js/runtime-js /opt/dsh/runtime-js
 
 # 钉版 rg：官方 release 用 musl 静态链接的 15.2.0（无任何 so 依赖，不怕 glibc 版本）。

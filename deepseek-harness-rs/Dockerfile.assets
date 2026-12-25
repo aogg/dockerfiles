@@ -6,73 +6,63 @@
 # 本地手工构建 = js 仓新鲜 clone + 手动 cp build-js-assets.sh 进去）。
 #
 # 为什么不再「只打包不编译」：js 资产仓 08060a0 停止跟踪构建产物——
-# web/dist 与侧栏 vendor 5 文件（lib/editor|markdown|mermaid|docx|pdf.js）
-# 都不入库了，克隆到手没有现成产物可拉；fork web/ 依赖又全是 workspace:^
-# （官方 monorepo 的 workspace 包），独立检出装不了依赖。js 仓
-# docs/installation.md 的口径就是「vite build 需在带 workspace 源码的
-# 上游前端工程执行」，所以构建链整体搬进镜像（详见 build-js-assets.sh 头注释）：
-#   浅克隆上游 monorepo(deepseek-ai/deepseek-harness, 默认 master)
-#   → 用 fork web/ 替换上游 apps/web → pnpm filtered install
-#   → vite build 产出 web/dist → build:runtime-plugins 同步 fork 运行时插件
-#   → patch_optional_plugin_boot / patch_web_bundle（fork 定制补丁，自带契约断言）
-#   → vendor-src npm ci + build_sidebar_assets（esbuild 打包侧栏 vendor）
-#   → JS_ROOT 必需项断言（残缺产物不进镜像）
-# 打包阶段不变：FROM scratch 按三目录装载（体积≈三目录），消费方仍是
+# dist/web（当时是 web/dist）与侧栏 vendor 5 文件（lib/editor|markdown|mermaid|docx|pdf.js）
+# 都不入库了，克隆到手没有现成产物可拉。
+#
+# 构建模型（js 仓 cd29245 起）：官方 deepseek-harness 前端依赖包源码已随 js 仓
+# 入库到 vendor/deepseek-harness/，web/vite.config.ts 别名直接指向它，不再需要
+# 上游 monorepo workspace 或 dockerfiles 仓的 runtime-plugins-base 基底目录；
+# 整条链在 js 仓检出目录内用 npm 独立完成（详见 build-js-assets.sh 头注释）：
+#   npm ci → npm run build（vite → prebuilt 基线插件 → runtime-plugins 覆盖 →
+#   optional-plugin-boot 补丁）→ 侧栏 vendor-src npm ci + build_sidebar_assets
+#   → 重算 manifest rev → JS_ROOT 必需项断言（残缺产物不进镜像）
+# 打包阶段：FROM scratch 按三目录装载（体积≈三目录），消费方仍是
 # 合并工作流 C 的 Dockerfile.merge（COPY --from=assets）。
 # ============================================================
 
-# ---------- 阶段一：build，在上游 workspace 环境里构建 web/dist 与 vendor ----------
+# ---------- 阶段一：build，在 js 仓检出目录内独立构建 dist/web 与 vendor ----------
 # 基底按 digest 钉版（多架构 manifest 口径，与主 Dockerfile 的 rust 基底同风格）：
 # digest 于 2026-12-24 经 Docker Hub registry API 现场采集（OCI index 清单）。
 # 选 node:24-bookworm：上游 engines 要求 node ^24.22.3 || >=26.13.1，且 bookworm
-# 变体自带 git/ca-certificates（拉上游仓库用），只补 python3。
+# 变体自带 git/ca-certificates，只补 python3。
 # 换 node 版本 = 重新采集并替换本行，显式走 git 评审；与主 Dockerfile js 阶段
 # 用同一基底（同 digest），两侧构建链行为一致、基底层只下载一次。
 FROM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS build
 
-# 上游 monorepo 与 ref：master 是上游默认分支（滚动，fork 两仓的 latest/assets-main
-# 也都是滚动标签口径，保持一致）。patch_optional_plugin_boot.py 的契约断言锚定
-# 上游 client-web 源码的压缩产物签名，上游漂移到契约断裂时，把本参数（和主
-# Dockerfile 的同名参数）改钉到已验证的 40 位 commit SHA 即可，无需改脚本。
-ARG ARGS_DSH_UPSTREAM_REPO=https://github.com/deepseek-ai/deepseek-harness.git
-ARG ARGS_DSH_UPSTREAM_REF=master
-
-# 构建依赖：python3（patch 与 vendor 脚本都是标准库实现）；node/npm/corepack
+# 构建依赖：python3（patch 与 vendor 脚本都是标准库实现）；node/npm
 # 基底自带，git/ca-certificates bookworm 变体自带，不重复安装。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# 只 COPY 构建链需要的路径：整仓 .git（历史大）与 tests/archive 等不进层。
-# plugins 目录里自带 dsh-sidebar-workbench-suite/vendor-src（npm ci 的锁文件在库）。
-COPY package.json /src/dsh-js/package.json
+# 只 COPY 构建链需要的路径：整仓 .git（历史大）与 tests/archive/installer 等不进层。
+#   - package.json + package-lock.json：npm ci（root workspaces: ["web"]）依赖清单
+#   - web            ：vite 前端工程（vite.config.ts 别名指向 ../vendor/deepseek-harness）
+#   - vendor         ：官方 deepseek-harness 前端依赖包源码快照 + prebuilt 基线插件
+#   - plugins        ：内置 8 插件 + dsh-sidebar-workbench-suite/vendor-src（npm ci 锁文件在库）
+#   - runtime-js     ：4 个运行时内核脚本（原样进镜像）
+#   - tools          ：build_sidebar_assets.py / patch_optional_plugin_boot.py 等构建脚本
+COPY package.json package-lock.json /src/dsh-js/
 COPY web /src/dsh-js/web
+COPY vendor /src/dsh-js/vendor
 COPY plugins /src/dsh-js/plugins
 COPY runtime-js /src/dsh-js/runtime-js
 COPY tools /src/dsh-js/tools
-# dist/plugins 基底（fork 上一次入库的 web/dist/plugins，manifest.json + 53 个 js）：
-# 官方 master 的 vite 产物没有 dist/plugins，而 build:runtime-plugins 要求
-# manifest.json 预先存在、且其中 13 个上游侧 js（typert-registry / api-remotes /
-# ui-theme 等）fork 源码里没有——基底兜底铺入后由 fork 35 个源文件覆盖同名文件。
-# 随 js 仓将来再入库 dist 时同步更新本目录。
-COPY runtime-plugins-base /base/runtime-plugins-base
 # 共享构建链脚本：B 工作流构建前已 cp 进上下文（见工作流注释）；主 Dockerfile
 # 的 js 阶段 COPY 同名文件——链路只有一份，改一处两侧同时生效。
 COPY build-js-assets.sh /build-js-assets.sh
 
-# pnpm store 与 npm 缓存挂 cache mount：lockfile 不变时 filtered install 命中
-# store 零下载，换 js 仓源码不连累依赖层（与主 Dockerfile cargo cache mount
-# 同一设计思路）；pnpm store 路径 = pnpm v11 Linux 默认 ~/.local/share/pnpm/store。
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    --mount=type=cache,target=/root/.npm \
-    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" /base/runtime-plugins-base
+# npm 缓存挂 cache mount（lockfile 不变时依赖命中缓存零下载；换 js 仓源码只让
+# 构建层失效，不连累依赖层）；链路末尾自带 JS_ROOT 必需项断言与 manifest 一致性校验。
+RUN --mount=type=cache,target=/root/.npm \
+    bash /build-js-assets.sh /src/dsh-js
 
 # ---------- 阶段二：pack，JS_ROOT 三目录装载（与旧版逐行同款，消费方零改动） ----------
-#   - web/dist   ：构建期产物（index.html、plugins/manifest.json、assets 等）
+#   - dist/web   ：构建期产物（index.html、plugins/manifest.json、assets 等，rs 宿主新布局）
 #   - plugins    ：<pkg>/package.json + lib/client.js（内置 8 插件，vendor 5 文件已生成）
 #   - runtime-js ：runner.cjs、computer-js.cjs、acorn.cjs、browser-video.js（必需项）
 FROM scratch
 
-COPY --from=build /src/dsh-js/web/dist /web/dist
+COPY --from=build /src/dsh-js/dist/web /dist/web
 COPY --from=build /src/dsh-js/plugins /plugins
 COPY --from=build /src/dsh-js/runtime-js /runtime-js
