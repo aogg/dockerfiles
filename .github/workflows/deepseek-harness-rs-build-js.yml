@@ -1,17 +1,18 @@
 name: deepseek-harness-rs-构建打包JS资产中间镜像
 
 # ============================================================
-# 工作流 B：容器内构建并打包 JS 资产仓，产物 = assets 中间镜像。
-# 2026-12-24 起不再是「纯拉取打包」：js 资产仓 08060a0 停止跟踪构建产物
-# （web/dist、侧栏 vendor 5 文件不入库），构建链搬进 Dockerfile.assets
-# （共享脚本 build-js-assets.sh：上游 monorepo workspace 构建 web/dist +
-# fork 运行时插件同步 + fork 补丁 + vendor 资源 + JS_ROOT 断言，详见脚本头注释）。
+# 工作流 B：镜像零逻辑构建并打包 JS 资产仓，产物 = assets 中间镜像。
+# 镜像只执行 JS 资产源码仓库自己提供的标准构建命令：npm ci + npm run build
+# （产物 dist/web；见 Dockerfile.assets），不传任何上游/基底参数、无源码级断言、
+# 无共享脚本同步——产物完整性与自检由 js 仓构建流程负责（源码侧尚未把侧栏
+# 资源构建与自检并入 npm run build，见 js 仓 cd29245 已知状态：工作流 B 可跑通
+# 但产物缺侧栏资源，属预期信号，推动源码仓修改，镜像侧不加补偿代码）。
 # 合并工作流 C 经 Dockerfile.merge 的 COPY --from=assets 消费本产物。
 # 标签策略（用户决策 2026-12-24）：只用 assets-main 滚动标签（对应 main 分支，每次
 # 运行覆盖），取消全部 7 位短哈希版本标签——防止 Docker Hub 标签无限堆积、旧镜像
 # 永远不被清理；
-# 缓存：独立 scope=deepseek-harness-rs-js-assets——构建层含 pnpm/npm 依赖下载，
-# lockfile 与上游不变时依赖层直接命中；JS 源码变化只打穿构建 RUN 层。
+# 缓存：独立 scope=deepseek-harness-rs-js-assets——构建层含 npm 依赖下载，
+# lockfile 不变时依赖层直接命中；JS 源码变化只打穿构建 RUN 层。
 # ============================================================
 on:
   workflow_dispatch:
@@ -20,10 +21,6 @@ on:
         description: 'JS 资产仓 ref：40 位 commit SHA 或分支名（默认 main；非 main 会覆盖 assets-main 内容，发布只用 main）'
         required: false
         default: 'main'
-      upstream_ref:
-        description: '上游官方 monorepo ref（构建 web/dist 的 workspace 环境，默认 master；契约断言因上游漂移失败时钉已验证的 40 位 commit SHA）'
-        required: false
-        default: 'master'
 
 jobs:
 
@@ -62,34 +59,9 @@ jobs:
         JS_SHA=$(git rev-parse HEAD)
         echo "JS 资产仓 commit（40 位，仅日志追溯）：${JS_SHA}"
 
-    # 源码级断言（构建前输入检查，2026-12-24 起仓库不再含 web/dist，旧断言会误报）：
-    # 构建链的输入必须齐全——web/dist 与 vendor 的断言已移进 Dockerfile.assets
-    # 的构建 RUN 末尾（产物级，残缺不进镜像）
-    - name: JS 仓源码级断言（构建链输入齐全）
-      run: |
-        cd js-src
-        test -f package.json
-        test -f web/package.json
-        test -f web/src/runtime-plugin-manifest.json
-        test -f web/src/optional-plugin-boot.js
-        test -f plugins/dsh-sidebar-workbench-suite/vendor-src/package-lock.json
-        for f in patch_optional_plugin_boot.py patch_web_bundle.py build_sidebar_assets.py stage_js_bundle.py; do
-          test -f "tools/${f}"
-        done
-        for f in runner.cjs computer-js.cjs acorn.cjs browser-video.js; do
-          test -f "runtime-js/${f}"
-        done
-
-    # 共享构建链脚本由 dockerfiles 仓库提供（js-src 是构建上下文，脚本必须同步进去
-    # 才能被 Dockerfile.assets 的 COPY build-js-assets.sh 命中；dist/plugins 基底不
-    # 同步任何静态文件——构建链按 ARGS_DSH_JS_BASE_REF 从 js 仓自己的 git 历史浅
-    # 提取上次入库的 dist/plugins；主 Dockerfile 的 js 阶段上下文本就是
-    # ./deepseek-harness-rs，天然包含同名脚本）
-    - name: 同步共享构建链脚本进构建上下文
-      run: cp deepseek-harness-rs/build-js-assets.sh js-src/build-js-assets.sh
-
-    # 容器内构建 + 打包：web/dist 与 vendor 在镜像构建期产出（链路见 build-js-assets.sh）
-    - name: 构建 assets 中间镜像（容器内构建 web/dist 与 vendor）
+    # 镜像零逻辑构建 + 打包：以 js 仓检出目录为构建上下文，镜像只执行
+    # npm ci + npm run build（产物 dist/web，见 Dockerfile.assets 头注释）
+    - name: 构建 assets 中间镜像（镜像零逻辑：npm ci + npm run build）
       uses: docker/build-push-action@v3
       with:
         # Comma-delimited list of tags. These will be added to the registry/repository to form the image's tags
@@ -101,12 +73,8 @@ jobs:
         context: ./js-src
         file: "./deepseek-harness-rs/Dockerfile.assets"
         push: true
-        # 上游 workspace ref：默认 master 滚动；上游漂移把 patch 契约打断时，
-        # 手动触发传 40 位 commit SHA 钉住即可，无需改代码
-        build-args: |
-          ARGS_DSH_UPSTREAM_REF=${{ inputs.upstream_ref || 'master' }}
-        # gha 缓存：独立 scope=deepseek-harness-rs-js-assets（pnpm/npm 依赖层键稳定
-        # 可命中；与 A 的大体积层分命名空间管理）
+        # gha 缓存：独立 scope=deepseek-harness-rs-js-assets（npm 依赖层键稳定可命中；
+        # 与 A 的大体积层分命名空间管理）
         cache-from: type=gha,scope=deepseek-harness-rs-js-assets
         cache-to: type=gha,mode=max,scope=deepseek-harness-rs-js-assets
         # Adds labels with git repository information to the built image

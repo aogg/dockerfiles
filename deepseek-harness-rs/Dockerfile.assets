@@ -1,82 +1,63 @@
 # syntax=docker/dockerfile:1
 # ============================================================
-# JS 资产中间镜像 Dockerfile（B 工作流专用；2026-12-24 起改为容器内构建）
-# 构建上下文 = B 工作流 checkout 出来的 JS 资产仓库根目录（js-src，
-# docker build 前 B 会把 dockerfiles 仓的 build-js-assets.sh 同步进上下文；
-# 本地手工构建 = js 仓新鲜 clone + 手动 cp build-js-assets.sh 进去）。
+# JS 资产中间镜像 Dockerfile（B 工作流专用；2026-12-25 起改为镜像零逻辑）
+# 构建上下文 = B 工作流 checkout 出来的 JS 资产仓库根目录（js-src）；
+# 本地手工构建 = js 仓新鲜 clone 后以检出目录为上下文直接构建，
+#   docker build -f <本文件> -t adockero/deepseek-harness-rs-js:assets-main <js仓目录>
 #
-# 为什么不再「只打包不编译」：js 资产仓 08060a0 停止跟踪构建产物——
-# web/dist 与侧栏 vendor 5 文件（lib/editor|markdown|mermaid|docx|pdf.js）
-# 都不入库了，克隆到手没有现成产物可拉；fork web/ 依赖又全是 workspace:^
-# （官方 monorepo 的 workspace 包），独立检出装不了依赖。js 仓
-# docs/installation.md 的口径就是「vite build 需在带 workspace 源码的
-# 上游前端工程执行」，所以构建链整体搬进镜像（详见 build-js-assets.sh 头注释）：
-#   浅克隆上游 monorepo(deepseek-ai/deepseek-harness, 默认 master)
-#   → 用 fork web/ 替换上游 apps/web → pnpm filtered install
-#   → vite build 产出 web/dist → 从 js 仓历史提取 dist/plugins 基底
-#   → build:runtime-plugins 同步 fork 运行时插件
-#   → patch_optional_plugin_boot / patch_web_bundle（fork 定制补丁，自带契约断言）
-#   → vendor-src npm ci + build_sidebar_assets（esbuild 打包侧栏 vendor）
-#   → JS_ROOT 必需项断言（残缺产物不进镜像）
-# 打包阶段不变：FROM scratch 按三目录装载（体积≈三目录），消费方仍是
-# 合并工作流 C 的 Dockerfile.merge（COPY --from=assets）。
+# 零逻辑链路（镜像只做最普通的事，全部是 JS 资产源码仓库自己提供的标准命令）：
+#   npm ci（按锁文件安装依赖；CYPRESS_INSTALL_BINARY=0 跳过 Cypress 浏览器下载，
+#           --no-audit --no-fund --ignore-scripts 为 npm 标准安装参数）
+#   → npm run build（js 仓 web/scripts/build.mjs 内部依次完成：vite build 输出
+#     dist/web → 铺设 vendor/deepseek-harness/prebuilt/plugins/ 预编译基线插件 →
+#     运行时插件覆盖并重写插件清单修订号 → 可选插件启动补丁；需要系统提供 python3）
+#   → FROM scratch 按三目录装载：dist/web、plugins、runtime-js
+# 镜像内不再有任何构建逻辑：不克隆上游 monorepo、不从历史提取基底、无补丁、
+# 无断言、无修订号重算、无清理代码；产物完整性与自检由 JS 资产源码仓库的构建
+# 流程负责（源码侧尚未把侧栏 5 资源构建与产物自检并入 npm run build，见 js 仓
+# cd29245 已知状态——工作流 B 可跑通但产物缺侧栏资源，属预期信号，镜像侧不加
+# 任何补偿代码）。
+# 打包阶段：FROM scratch 按三目录装载（体积≈三目录），消费方仍是合并工作流 C
+# 的 Dockerfile.merge（COPY --from=assets /dist/web → /opt/dsh/dist/web）。
 # ============================================================
 
-# ---------- 阶段一：build，在上游 workspace 环境里构建 web/dist 与 vendor ----------
+# ---------- 阶段一：build，执行 js 仓标准命令产出 dist/web ----------
 # 基底按 digest 钉版（多架构 manifest 口径，与主 Dockerfile 的 rust 基底同风格）：
 # digest 于 2026-12-24 经 Docker Hub registry API 现场采集（OCI index 清单）。
-# 选 node:24-bookworm：上游 engines 要求 node ^24.22.3 || >=26.13.1，且 bookworm
-# 变体自带 git/ca-certificates（拉上游仓库用），只补 python3。
+# 选 node:24-bookworm：js 仓 npm workspaces 与 vite 6 前端构建在 Node 24 下由上游验证，且 bookworm
+# 变体自带 git/ca-certificates，只补 python3。
 # 换 node 版本 = 重新采集并替换本行，显式走 git 评审；与主 Dockerfile js 阶段
 # 用同一基底（同 digest），两侧构建链行为一致、基底层只下载一次。
 FROM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS build
 
-# 上游 monorepo 与 ref：master 是上游默认分支（滚动，fork 两仓的 latest/assets-main
-# 也都是滚动标签口径，保持一致）。patch_optional_plugin_boot.py 的契约断言锚定
-# 上游 client-web 源码的压缩产物签名，上游漂移到契约断裂时，把本参数（和主
-# Dockerfile 的同名参数）改钉到已验证的 40 位 commit SHA 即可，无需改脚本。
-ARG ARGS_DSH_UPSTREAM_REPO=https://github.com/deepseek-ai/deepseek-harness.git
-ARG ARGS_DSH_UPSTREAM_REF=master
-
-# 构建依赖：python3（patch 与 vendor 脚本都是标准库实现）；node/npm/corepack
-# 基底自带，git/ca-certificates bookworm 变体自带，不重复安装。
+# 构建依赖：python3（js 仓 npm run build 需要：可选插件启动补丁与侧栏构建脚本
+# 均为标准库 Python 实现）；node/npm/corepack 基底自带，git/ca-certificates
+# bookworm 变体自带，不重复安装。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# 只 COPY 构建链需要的路径：整仓 .git（历史大）与 tests/archive 等不进层。
-# plugins 目录里自带 dsh-sidebar-workbench-suite/vendor-src（npm ci 的锁文件在库）。
-COPY package.json /src/dsh-js/package.json
-COPY web /src/dsh-js/web
-COPY plugins /src/dsh-js/plugins
-COPY runtime-js /src/dsh-js/runtime-js
-COPY tools /src/dsh-js/tools
-# 共享构建链脚本：B 工作流构建前已 cp 进上下文（见工作流注释）；主 Dockerfile
-# 的 js 阶段 COPY 同名文件——链路只有一份，改一处两侧同时生效。
-COPY build-js-assets.sh /build-js-assets.sh
+# 整仓源码拷入（.git、tests、archive 等非构建必需路径是否用 .dockerignore 排除，
+# 由 js 仓自行决定，属可选优化，不影响最终镜像——最终只装载下面三个目录）。
+WORKDIR /src
+COPY . .
 
-# js 仓 URL 与 dist/plugins 基底的历史提交：官方 vite 产物没有 dist/plugins，
-# build:runtime-plugins 需要 manifest.json 预先存在、且其中 13 个上游侧 js
-# （typert-registry / api-remotes / ui-theme 等）fork 源码里没有——构建链按
-# BASE_REF 从 js 仓自己的 git 历史浅提取上一次入库的 dist/plugins（manifest
-# 47 条 entry + 53 个 js）做基底，fork 35 个源文件随后覆盖同名；仓库里不存
-# 任何静态资产。js 仓将来再入库 dist 时，更新 BASE_REF 默认值即可。
-ARG ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
-ARG ARGS_DSH_JS_BASE_REF=990ac8d715492b935bd705359d85da8e3acc4030
+# 标准安装命令：按锁文件安装；跳过 Cypress 浏览器下载与依赖安装脚本。
+# npm 下载缓存挂 cache mount：lockfile 不变时命中缓存零下载，换 js 仓源码不连累
+# 依赖下载层（与主 Dockerfile cargo cache mount 同一设计思路）。
+RUN --mount=type=cache,target=/root/.npm \
+    CYPRESS_INSTALL_BINARY=0 npm ci --no-audit --no-fund --ignore-scripts
 
-# pnpm store 与 npm 缓存挂 cache mount：lockfile 不变时 filtered install 命中
-# store 零下载，换 js 仓源码不连累依赖层（与主 Dockerfile cargo cache mount
-# 同一设计思路）；pnpm store 路径 = pnpm v11 Linux 默认 ~/.local/share/pnpm/store。
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    --mount=type=cache,target=/root/.npm \
-    bash /build-js-assets.sh /src/dsh-js "${ARGS_DSH_UPSTREAM_REPO}" "${ARGS_DSH_UPSTREAM_REF}" "${ARGS_DSH_JS_REPO}" "${ARGS_DSH_JS_BASE_REF}"
+# 标准构建命令：js 仓标准入口，源码仓库内部完成前端、基线插件、运行时插件、
+# 可选插件启动补丁（侧栏资源构建待源码侧并入，见头注释已知状态）。
+RUN npm run build
 
-# ---------- 阶段二：pack，JS_ROOT 三目录装载（与旧版逐行同款，消费方零改动） ----------
-#   - web/dist   ：构建期产物（index.html、plugins/manifest.json、assets 等）
-#   - plugins    ：<pkg>/package.json + lib/client.js（内置 8 插件，vendor 5 文件已生成）
+# ---------- 阶段二：pack，JS_ROOT 三目录装载 ----------
+#   - dist/web   ：构建期产物（index.html、plugins/manifest.json、assets 等）
+#   - plugins    ：<pkg>/package.json + lib/client.js（内置 8 插件）
 #   - runtime-js ：runner.cjs、computer-js.cjs、acorn.cjs、browser-video.js（必需项）
 FROM scratch
 
-COPY --from=build /src/dsh-js/web/dist /web/dist
-COPY --from=build /src/dsh-js/plugins /plugins
-COPY --from=build /src/dsh-js/runtime-js /runtime-js
+COPY --from=build /src/dist/web /dist/web
+COPY --from=build /src/plugins /plugins
+COPY --from=build /src/runtime-js /runtime-js

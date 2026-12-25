@@ -34,8 +34,11 @@ RUN apt-get update \
 COPY --from=bin /buildout/dsh /opt/dsh/deepseek-harness-rs
 RUN chmod +x /opt/dsh/deepseek-harness-rs
 
-# 网页前端成品：来自 B 工作流 assets 中间镜像（原 final 阶段同落点 /opt/dsh/web/dist）
-COPY --from=assets /web/dist /opt/dsh/web/dist
+# 网页前端成品：来自 B 工作流 assets 中间镜像（assets 按 dist/web 新布局三目录装载，
+# 与主 Dockerfile final 阶段同落点 /opt/dsh/dist/web）。
+# ⚠️ 新布局需要 Rust 宿主包含提交 3f3563e7（dist/web 优先识别、旧布局兼容回退）
+# 或更新；旧版宿主只认旧布局 /opt/dsh/web/dist。
+COPY --from=assets /dist/web /opt/dsh/dist/web
 
 # 智能体预设：来自 bin 中间镜像（Rust 仓源码树文件，与原 final 阶段同落点）
 COPY --from=bin /config/agent-presets /opt/dsh/config/agent-presets
@@ -46,7 +49,7 @@ COPY --from=bin /config/agent-presets /opt/dsh/config/agent-presets
 COPY --from=assets /plugins /opt/dsh/plugins
 
 # 运行时内核 4 脚本：来自 assets 中间镜像；缺失会被主仓 js_bundle.rs 的 validate_root
-# 强制校验拦下（B 工作流的 JS_ROOT 断言已前移到构建期兜底）
+# 强制校验拦下（产物完整性由 js 仓构建流程负责，镜像零逻辑、无断言）
 COPY --from=assets /runtime-js /opt/dsh/runtime-js
 
 # 钉版 rg：与原 Dockerfile 逐字一致（musl 静态链接 15.2.0，失败降级 apt ripgrep，不炸构建）
