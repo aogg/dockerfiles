@@ -29,7 +29,7 @@
 
 ### 构建流程（GitHub Actions 三工作流拆分）
 
-2026-12-24 起，镜像构建从单一工作流拆为三个，旧一体化工作流 `deepseek-harness-rs.yml` 已删除（文件在 git 历史中可随时恢复）。镜像构建文件分工（用户拍板 2026-12-29：主构建文件只处理 Rust）：`Dockerfile.rust`（只编译 Rust，由一体化主 `Dockerfile` 改名并移除 js/final 阶段，旧文件名已不存在）→ `Dockerfile.assets`（JS 资产三目录）→ `Dockerfile.merge`（唯一最终镜像构建文件，产出 `latest`；`my` 变体由 `my/Dockerfile` 叠加）：
+2026-12-24 起，镜像构建从单一工作流拆为三个，旧一体化工作流 `deepseek-harness-rs.yml` 已删除（文件在 git 历史中可随时恢复）。镜像构建文件分工（用户拍板 2026-12-29：主构建文件只处理 Rust）：`Dockerfile.rust`（只编译 Rust，由一体化主 `Dockerfile` 改名并移除 js/final 阶段，旧文件名已不存在）→ `Dockerfile.assets`（JS 资产三目录）→ `Dockerfile.merge`（唯一最终镜像构建文件，产出 `latest`；`my` 变体由 `deepseek-harness-rs/my/Dockerfile` 叠加）：
 
 | 工作流文件 | 对应仓库 | 职责 | 产物 |
 |------|------|------|------|

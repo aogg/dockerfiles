@@ -11,9 +11,9 @@
 # ============================================================
 
 # ---------- 阶段 node-runtime：提供插件宿主用的 Node.js 24 二进制 ----------
-# 用户拍板放宽（2026-12-29）：组装链路「主要 node:24 即可、不用太精确」，本阶段用
-# node:24-bookworm 标签、不钉 digest；Dockerfile.rust 的 chef 基底与 Dockerfile.assets
-# 的 node 基底仍按「基底按 digest 钉版」约定钉 digest，口径差异以本注释为准。
+# 用户拍板放宽（2026-12-29）：node 链路「主要 node:24 即可、不用太精确」——本阶段与
+# Dockerfile.assets 的构建基底均用 node:24-bookworm 标签、不钉 digest；仅 Dockerfile.rust
+# 的 chef 基底（rust:1.97@sha256:…）仍按「基底按 digest 钉版」约定钉 digest，口径以本注释为准。
 FROM node:24-bookworm AS node-runtime
 
 FROM debian:trixie-slim
@@ -42,7 +42,7 @@ RUN apt-get update \
 
 # 插件宿主 node（22+ 硬性要求，见下方 ENV DSH_NODE_BIN 注释）：二进制取自上方
 # node-runtime 阶段基底 node:24-bookworm（标签，不钉 digest——用户拍板 2026-12-29
-# 放宽「主要 node:24 即可」；Dockerfile.rust / Dockerfile.assets 基底仍钉 digest），与 final 基底
+# 放宽「主要 node:24 即可」；仅 Dockerfile.rust 的 chef 基底仍钉 digest），与 final 基底
 # debian:trixie-slim 同属 bookworm→trixie glibc 兼容系（向前兼容），apt 装 nodejs
 # 时已带入 libstdc++6 等运行库，可直接运行
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node

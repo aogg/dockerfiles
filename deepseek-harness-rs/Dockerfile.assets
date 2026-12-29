@@ -21,12 +21,13 @@
 # ============================================================
 
 # ---------- 阶段一：build，执行 js 仓标准命令产出 dist/web ----------
-# 基底按 digest 钉版（多架构 manifest 口径，与主 Dockerfile 的 rust 基底同风格）：
-# digest 于 2026-12-24 经 Docker Hub registry API 现场采集（OCI index 清单）。
+# 基底用 node:24-bookworm 标签（不钉 digest——用户拍板 2026-12-29：node 链路「主要
+# node:24 即可、不用太精确」；2026-12-29 前的旧注释曾称「按 digest 钉版」，与实际
+# FROM 行不符，本次据实修正）。
 # 选 node:24-bookworm：js 仓 npm workspaces 与 vite 6 前端构建在 Node 24 下由上游验证，且 bookworm
 # 变体自带 git/ca-certificates，只补 python3。
-# 换 node 版本 = 重新采集并替换本行，显式走 git 评审；与主 Dockerfile js 阶段
-# 用同一基底（同 digest），两侧构建链行为一致、基底层只下载一次。
+# 换 node 版本 = 直接替换本行标签，显式走 git 评审；与 Dockerfile.merge 的 node-runtime
+# 阶段同基底（同标签），两侧构建链行为一致、基底层只下载一次。
 FROM node:24-bookworm AS build
 
 # 构建依赖：python3（js 仓 npm run build 需要：可选插件启动补丁与侧栏构建脚本
