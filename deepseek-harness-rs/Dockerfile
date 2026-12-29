@@ -233,7 +233,7 @@ COPY --from=builder /src/dsh-rs/config/agent-presets /config/agent-presets
 # Docker Hub registry API 现场采集（OCI index 多架构清单），与 Dockerfile.assets
 # 的构建阶段同基底，换 node 版本 = 重新采集替换两处，显式走 git 评审。
 # artifacts 目标阶段只引用 builder，本阶段基底变更不影响工作流 A（零重编译）。
-FROM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS js
+FROM node:24-bookworm AS js
 
 ARG ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git
 # fork 不带 tag，默认 main 分支，也兼容钉 40 位 commit SHA
