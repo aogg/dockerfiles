@@ -13,7 +13,7 @@
 
 - `adockero/deepseek-harness-rs:233ba78` - 从 fork 源码 commit `233ba78`（= `233ba78ad437f2293a1ff590ca513e5087a07ad4`，历史上游 main HEAD，2026-10-19）编译的原装镜像（rust:1.97 + cargo-chef 编译 + debian:trixie-slim 运行）
 - `adockero/deepseek-harness-rs:latest` - 由「合并组装工作流」每次组装两个 main 滚动中间镜像（bin-main + assets-main）的最新产物：`dsh` 二进制与 `config/agent-presets` 来自 Rust 编译中间镜像、`dist/web` / 内置 8 插件 / `runtime-js` 来自 JS 资产中间镜像，合并阶段全程零 Rust 编译；latest 为滚动覆盖标签，恒对应 main 最新（详见下方「构建流程」小节）
-- 换源码版本 = 先跑工作流 A / B（输入留空默认 main）出中间镜像，再跑合并组装工作流（输入留空即可，只剩 build_my 可勾选，无任何 SHA 输入）；本地手工 `docker build`（传 `main` 或 SHA）仍然支持，行为同旧一体化构建
+- 换源码版本 = 先跑工作流 A / B（输入留空默认 main）出中间镜像，再跑合并组装工作流（输入留空即可，只剩 build_my 可勾选，无任何 SHA 输入）；最终镜像只由 `Dockerfile.merge` 构建（用户拍板 2026-12-29：主构建文件只处理 Rust 并改名 `Dockerfile.rust`，一体化本地 `docker build` 已随 js/final 阶段移除而取消）
 
 ### 构建参数（build-args）
 
@@ -21,19 +21,19 @@
 |---------|-------|------|
 | `ARGS_DSH_RS_REPO` | `https://github.com/aogg/deepseek-harness-rs.git` | 主 Rust 仓库，提供 `dsh` 二进制与 `config/agent-presets` |
 | `ARGS_DSH_RS_REF` | `main` | 主 Rust 仓库 ref（分支名 / commit SHA / tag）；workflow 会先把 `main` 解析为 40 位 commit SHA 再传入，本地手工构建可直接传 `main` 或 SHA |
-| `ARGS_DSH_JS_REPO` | `https://github.com/aogg/deepseek-harness-rs-js.git` | 独立 JS 资产仓库，提供 `JS_ROOT` 布局的 `dist/web`、`plugins` 与 `runtime-js`；仅主 Dockerfile 本地构建用（js 阶段拉取源码；工作流 B 直接以 js 仓检出目录为构建上下文，不传该参数） |
-| `ARGS_DSH_JS_REF` | `main` | JS 仓库 ref；该仓库无 tag，请用分支名或 commit SHA。仅本地手工构建使用；CI 路径下 JS 资产由工作流 B 的 assets 中间镜像提供，合并工作流不再传该参数 |
 | `ARGS_CARGO_JOBS` | `4` | cargo 并行作业数（默认对齐 GitHub Actions 4 核） |
 
-工作流 A（Rust 编译，`deepseek-harness-rs-build-rs.yml`）的缓存 scope 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）：修改 Dockerfile 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟；其余工作流的 scope 分配见下方「构建流程」小节。工作流 B 有依赖缓存：scope `deepseek-harness-rs-js-assets`，lockfile 不变时 npm 依赖层直接命中（2026-12-25 起镜像零逻辑，依赖安装只用 npm）。
+`ARGS_DSH_JS_REPO` / `ARGS_DSH_JS_REF` 已随一体化构建取消（2026-12-29 职责拆分）：JS 资产由工作流 B 以 js 仓检出目录为构建上下文经 `Dockerfile.assets` 构建，换 JS 版本走工作流 B 的 `js_ref` 输入。
+
+工作流 A（Rust 编译，`deepseek-harness-rs-build-rs.yml`）的缓存 scope 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）：修改 `Dockerfile.rust` 后的第一次构建为冷缓存（预计 12 分钟以上），之后同源码重跑约 1–2 分钟；其余工作流的 scope 分配见下方「构建流程」小节。工作流 B 有依赖缓存：scope `deepseek-harness-rs-js-assets`，lockfile 不变时 npm 依赖层直接命中（2026-12-25 起镜像零逻辑，依赖安装只用 npm）。
 
 ### 构建流程（GitHub Actions 三工作流拆分）
 
-2026-12-24 起，镜像构建从单一工作流拆为三个，旧一体化工作流 `deepseek-harness-rs.yml` 已删除（文件在 git 历史中可随时恢复）：
+2026-12-24 起，镜像构建从单一工作流拆为三个，旧一体化工作流 `deepseek-harness-rs.yml` 已删除（文件在 git 历史中可随时恢复）。镜像构建文件分工（用户拍板 2026-12-29：主构建文件只处理 Rust）：`Dockerfile.rust`（只编译 Rust，由一体化主 `Dockerfile` 改名并移除 js/final 阶段，旧文件名已不存在）→ `Dockerfile.assets`（JS 资产三目录）→ `Dockerfile.merge`（唯一最终镜像构建文件，产出 `latest`；`my` 变体由 `my/Dockerfile` 叠加）：
 
 | 工作流文件 | 对应仓库 | 职责 | 产物 |
 |------|------|------|------|
-| `.github/workflows/deepseek-harness-rs-build-rs.yml` | aogg/deepseek-harness-rs（Rust 主仓） | 只编译 Rust（`target=artifacts`，零 JS 零 apt），保留全部三层缓存 | 中间镜像 `adockero/deepseek-harness-rs:bin-main`（滚动覆盖） |
+| `.github/workflows/deepseek-harness-rs-build-rs.yml` | aogg/deepseek-harness-rs（Rust 主仓） | 只编译 Rust（构建文件 `Dockerfile.rust`，`target=artifacts`，零 JS 零 apt），保留全部三层缓存 | 中间镜像 `adockero/deepseek-harness-rs:bin-main`（滚动覆盖） |
 | `.github/workflows/deepseek-harness-rs-build-js.yml` | aogg/deepseek-harness-rs-js（JS 资产仓） | 镜像零逻辑构建三目录再打包：以 js 仓检出目录为构建上下文，镜像只执行 js 仓标准命令 `npm ci` + `npm run build` 产出 `dist/web`（无上游参数、无断言、无补丁，见下方「JS 资产构建链」）；不再内置任何构建逻辑 | 中间镜像 `adockero/deepseek-harness-rs-js:assets-main`（滚动覆盖） |
 | `.github/workflows/deepseek-harness-rs-merge.yml` | 不对应源码仓（合并组装） | 拉两个中间镜像做 COPY 组装 + apt/rg/entrypoint 层，零 Rust 编译；勾选 build_my 追加构建 `:my` | 最终镜像 `latest`（滚动覆盖）；勾选 build_my 时追加 `:my` |
 
@@ -49,19 +49,25 @@
 
 缓存 scope 分配：A 沿用 `deepseek-harness-rs`（与历史构建同键，存量缓存直接命中）；C 组装层用独立 `deepseek-harness-rs-merge`；my 用独立 `deepseek-harness-rs-my`；B 用独立 `deepseek-harness-rs-js-assets`（2026-12-24 起含前端构建层；此前 B 不配缓存——当时无编译层）。注意 10 GB 是仓库级总配额，scope 只隔离可见性、不隔离配额。
 
-换 JS 仓库或版本（例如钉 JS 仓 commit SHA）示例：
+换 JS 仓库或版本（例如钉 JS 仓 commit SHA）：走工作流 B 的 `js_ref` 输入 → 再跑工作流 C。本地手工构建（可选）示例：
 
 ```bash
-docker build \
-  --build-arg ARGS_DSH_RS_REF=main \
-  --build-arg ARGS_DSH_JS_REPO=https://github.com/aogg/deepseek-harness-rs-js.git \
-  --build-arg ARGS_DSH_JS_REF=<JS 仓 commit SHA 或其他分支> \
-  -t adockero/deepseek-harness-rs:custom .
+# 资产中间镜像（对应工作流 B）：js 仓新鲜 clone 后以检出目录为上下文
+git clone --depth 1 https://github.com/aogg/deepseek-harness-rs-js.git /tmp/dsh-js
+docker build -f deepseek-harness-rs/Dockerfile.assets -t adockero/deepseek-harness-rs-js:assets-local /tmp/dsh-js
+
+# 最终镜像（对应工作流 C）：bin/assets 指向两个中间镜像（本地 tag 或 Docker Hub tag 均可）
+docker buildx build \
+  --build-context bin=adockero/deepseek-harness-rs:bin-main \
+  --build-context assets=adockero/deepseek-harness-rs-js:assets-main \
+  -f deepseek-harness-rs/Dockerfile.merge \
+  -t adockero/deepseek-harness-rs:local \
+  deepseek-harness-rs
 ```
 
 ### JS 资产构建链（镜像零逻辑：只执行 js 仓标准命令）
 
-2026-12-25 起，镜像侧不再内置任何 JS 构建逻辑（旧共享脚本 `build-js-assets.sh` 已整体删除：浅克隆上游 monorepo、历史提取 dist/plugins 基底、fork 补丁、修订号重算、产物断言等 10 步全部下线）。`Dockerfile.assets` 与主 `Dockerfile` 的 js 阶段只做最普通的事——执行 JS 资产源码仓库自己提供的标准命令：
+2026-12-25 起，镜像侧不再内置任何 JS 构建逻辑（旧共享脚本 `build-js-assets.sh` 已整体删除：浅克隆上游 monorepo、历史提取 dist/plugins 基底、fork 补丁、修订号重算、产物断言等 10 步全部下线）。`Dockerfile.assets` 只做最普通的事——执行 JS 资产源码仓库自己提供的标准命令（原一体化主 `Dockerfile` 的 js 阶段已随 2026-12-29 职责拆分移除）：
 
 1. `npm ci`（按 js 仓根锁文件安装依赖；标准参数 `--no-audit --no-fund --ignore-scripts`，环境变量 `CYPRESS_INSTALL_BINARY=0` 跳过 Cypress 浏览器下载）
 2. `npm run build`（js 仓 `web/scripts/build.mjs` 内部六步：vite build 输出 `dist/web` → 铺设 `vendor/deepseek-harness/prebuilt/plugins/` 预编译基线插件 → 运行时插件覆盖并重写清单修订号 → 侧栏 5 资源构建（依赖装到 `dist/build/sidebar`，`plugins/` 下不残留 `node_modules`）→ 可选插件启动补丁 → 内置插件资源自检（js 仓 1e546cb 起并入）；构建环境需要系统提供 `python3`（标准库即可）与可联网 npm）
@@ -89,7 +95,7 @@ docker build \
   runtime-js/plugin-host/vendor/node_modules/（随仓库携带）
 ```
 
-新旧布局兼容：`dist/web` 为新布局（js 仓统一后的产物路径）；Rust 宿主自提交 `3f3563e7` 起新布局优先识别（`dist/web` 与旧布局 `web/dist` 同时存在时优先新布局）、旧布局兼容回退。本镜像按新布局放 `/opt/dsh/dist/web`，因此要求构建镜像所用的 Rust 宿主 ref 包含 `3f3563e7` 或更新；若仍需搭配旧版 Rust 宿主（只认 `/opt/dsh/web/dist`），把主 Dockerfile final 阶段（及 `Dockerfile.merge`）的前端复制行改回旧布局映射 `/opt/dsh/web/dist` 即可（旧布局写法新旧宿主都兼容）。
+新旧布局兼容：`dist/web` 为新布局（js 仓统一后的产物路径）；Rust 宿主自提交 `3f3563e7` 起新布局优先识别（`dist/web` 与旧布局 `web/dist` 同时存在时优先新布局）、旧布局兼容回退。本镜像按新布局放 `/opt/dsh/dist/web`，因此要求构建镜像所用的 Rust 宿主 ref 包含 `3f3563e7` 或更新；若仍需搭配旧版 Rust 宿主（只认 `/opt/dsh/web/dist`），把 `Dockerfile.merge` 的前端复制行改回旧布局映射 `/opt/dsh/web/dist` 即可（旧布局写法新旧宿主都兼容）。
 
 `runtime-js/` 下 4 个运行时内核脚本随 JS 仓库分发（这 4 件仍入库），是 `JS_ROOT` 必需项，宿主 `validate_root` 启动时会强制校验，缺失会直接报错启动失败。`runtime-js/plugin-host/` 随 `runtime-js/**` 整目录进镜像，宿主按 `<JS_ROOT>/runtime-js/plugin-host/index.cjs` 定位。JS 仓库里的 `installer/native-install-upgrade.cjs` 只被 Windows 打包脚本使用，运行时不需要，镜像不复制。`/opt/dsh/config/agent-presets` 与 `/opt/dsh/deepseek-harness-rs` 二进制来自主 Rust 仓库。
 
@@ -131,7 +137,7 @@ docker run -d --name deepseek-harness-rs \
 | `DSH_JS_DIR` | 空（默认用 `/opt/dsh`） | 覆盖 JS 资产目录，优先级高于默认邻接目录，目录需满足 `JS_ROOT` 布局（前端目录为新布局 `dist/web` 或旧布局 `web/dist`，另含 `plugins`、`runtime-js`） |
 | `DSH_JS_URL` | 空 | 从远端下载 JS 资产 bundle（仅 `https://`）；与 `DSH_JS_DIR` 二选一 |
 | `DSH_JS_SHA256` | 空 | 与 `DSH_JS_URL` 搭配的 sha256 校验值 |
-| `DSH_NODE_BIN` | `/usr/local/bin/node` | 插件宿主（bundle 插件的宿主半部）使用的 node 可执行文件路径；插件宿主要求 Node.js 22+，镜像已内置 node 24（取自 js 构建阶段基底 node:24-bookworm 钉 digest）并默认指向它，一般不改；apt 的 nodejs（trixie 20.19.2）不满足 22+，仅作 TS code 模式的系统 node |
+| `DSH_NODE_BIN` | `/usr/local/bin/node` | 插件宿主（bundle 插件的宿主半部）使用的 node 可执行文件路径；插件宿主要求 Node.js 22+，镜像已内置 node 24（取自 node:24-bookworm 基底，经 `Dockerfile.merge` 的 node-runtime 阶段复制；该阶段按用户 2026-12-29 拍板用标签不钉 digest）并默认指向它，一般不改；apt 的 nodejs（trixie 20.19.2）不满足 22+，仅作 TS code 模式的系统 node |
 
 ### 插件管理
 
@@ -156,7 +162,7 @@ docker exec deepseek-harness-rs \
 - 运行时内核 `runtime-js/`（`runner.cjs`、`computer-js.cjs`、`acorn.cjs`、`browser-video.js` + `ACORN-LICENSE`）同样来自独立 JS 仓库，是启动必需项；若用旧版 JS 目录（不含 `runtime-js/`）覆盖或挂载，`dsh web` 会因 `validate_root` 校验失败而拒绝启动
 - 额外参数透传：`docker run ... adockero/deepseek-harness-rs:latest --js-dir /path --trusted-host example.com` 会经入口脚本 `"$@"` 原样传给 `deepseek-harness-rs web`
 - 会话内执行命令依赖 bubblewrap，镜像已内置；代码检索用钉版 rg 15.2.0（musl 静态）
-- 插件宿主（bundle 插件的宿主半部）要求 Node.js 22+：镜像 final 阶段已从 js 构建阶段（node:24-bookworm 钉 digest）复制 `/usr/local/bin/node`（24 版）并设 `DSH_NODE_BIN=/usr/local/bin/node` 指定给插件宿主；apt 安装的 nodejs（trixie 20.19.2）仍是 TS code 模式的系统 node，插件宿主不会用到它
+- 插件宿主（bundle 插件的宿主半部）要求 Node.js 22+：最终镜像（`Dockerfile.merge`）已从 node-runtime 阶段（node:24-bookworm 标签，用户 2026-12-29 拍板不钉 digest）复制 `/usr/local/bin/node`（24 版）并设 `DSH_NODE_BIN=/usr/local/bin/node` 指定给插件宿主；apt 安装的 nodejs（trixie 20.19.2）仍是 TS code 模式的系统 node，插件宿主不会用到它
 
 ### 编译加速（本镜像构建的三层缓存机制）
 
@@ -175,7 +181,7 @@ docker exec deepseek-harness-rs \
 
 2026-12-22 第二次运行（提交 `bce1a21`，`:latest` 单次构建，约 11 分 50 秒）核对结论：当时 target 仍在 cache mount 里，跨 run 会丢，实际只命中了 chef 基础环境层，`cargo chef cook` 与 `cargo build` 都重新执行；本次已按上述改为 target 放镜像层并使用独立 scope。
 
-改完后第一次运行（改 Dockerfile/换 scope）为冷缓存，预计 12–13 分钟；同一源码重跑（workflow_dispatch / 重跑）planner、js、cook、build、apt、COPY 应全部 `CACHED`，只剩导出与推送，约 1–2 分钟；上游 main 只改业务源码、依赖没变时 `cook` 层 `CACHED`，`build` 只重编自有 140 个 crate（约 7–8 分钟），不再重编第三方依赖。
+改完后第一次运行（改 `Dockerfile.rust`/换 scope）为冷缓存，预计 12–13 分钟；同一源码重跑（workflow_dispatch / 重跑）planner、cook、build 应全部 `CACHED`，只剩导出与推送，约 1–2 分钟（apt/COPY 运行层已移入工作流 B/C 的构建文件）；上游 main 只改业务源码、依赖没变时 `cook` 层 `CACHED`，`build` 只重编自有 140 个 crate（约 7–8 分钟），不再重编第三方依赖。
 
 验证方式：看 Actions 日志里 `builder` 阶段的 `cargo chef cook` 是否显示 `CACHED`；看 `cargo build` 的 `Compiling` 列表是否只剩 `dsh-*` / `cordis` 这类自有 crate（没有 `proc-macro2`、`serde` 等第三方 crate）。
 

@@ -1,18 +1,19 @@
 # syntax=docker/dockerfile:1
 # ============================================================
-# deepseek-harness-rs 合并组装 Dockerfile（C 工作流专用，计划文档条目 12）
+# deepseek-harness-rs 最终镜像构建文件（唯一）——C 工作流专用（计划文档条目 12）。
+# 用户拍板（2026-12-29）：主构建文件只处理 Rust（改名 Dockerfile.rust，原 js/final
+# 阶段移除），最终镜像统一由本文件组装；本文件即原主 Dockerfile final 阶段的唯一承载。
 # bin 与 assets 两个中间镜像由 A / B 工作流各自产出并推送 Docker Hub，
 # 本文件经 buildx named context（build-contexts: bin=..., assets=...）引用它们，
 # 只做 COPY 组装 + apt/rg/entrypoint 层，全程零 cargo 编译。
-# 层与行号对照 deepseek-harness-rs/Dockerfile final 阶段（逐行映射见计划文档条目 12）。
-# docker-entrypoint.sh 仍由 dockerfiles 仓库构建上下文提供（同原 Dockerfile，
-# context=./deepseek-harness-rs），entrypoint 改动只重跑 C。
+# docker-entrypoint.sh 仍由 dockerfiles 仓库构建上下文提供
+# （context=./deepseek-harness-rs），entrypoint 改动只重跑 C。
 # ============================================================
 
 # ---------- 阶段 node-runtime：提供插件宿主用的 Node.js 24 二进制 ----------
 # 用户拍板放宽（2026-12-29）：组装链路「主要 node:24 即可、不用太精确」，本阶段用
-# node:24-bookworm 标签、不钉 digest；主 Dockerfile 既有「基底按 digest 钉版」约定
-# 不变（其 js 阶段仍钉 digest），两链路口径差异以本注释为准。
+# node:24-bookworm 标签、不钉 digest；Dockerfile.rust 的 chef 基底与 Dockerfile.assets
+# 的 node 基底仍按「基底按 digest 钉版」约定钉 digest，口径差异以本注释为准。
 FROM node:24-bookworm AS node-runtime
 
 FROM debian:trixie-slim
@@ -21,7 +22,7 @@ ENV DSH_HOME=/root/.dsh \
     DSH_PORT=3080 \
     PATH="/opt/dsh:${PATH}"
 
-# 运行时依赖层：与原 Dockerfile 逐字一致（层键稳定，gha 缓存可命中）
+# 运行时依赖层：与原主 Dockerfile final 阶段逐字一致（层键稳定，gha 缓存可命中）
 # - git                ：`plugin add github:owner/repo#<commit>` 内部就是 git clone/fetch（rs 安装器自实现）
 # - ca-certificates/curl：HTTPS 与健康检查、下载钉版 rg
 # - bubblewrap         ：rs 版会话内执行命令走 bwrap 沙箱，不装会话执行命令功能缺失
@@ -41,7 +42,7 @@ RUN apt-get update \
 
 # 插件宿主 node（22+ 硬性要求，见下方 ENV DSH_NODE_BIN 注释）：二进制取自上方
 # node-runtime 阶段基底 node:24-bookworm（标签，不钉 digest——用户拍板 2026-12-29
-# 放宽「主要 node:24 即可」；主 Dockerfile 既有钉 digest 约定不变），与 final 基底
+# 放宽「主要 node:24 即可」；Dockerfile.rust / Dockerfile.assets 基底仍钉 digest），与 final 基底
 # debian:trixie-slim 同属 bookworm→trixie glibc 兼容系（向前兼容），apt 装 nodejs
 # 时已带入 libstdc++6 等运行库，可直接运行
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -56,7 +57,7 @@ COPY --from=bin /buildout/dsh /opt/dsh/deepseek-harness-rs
 RUN chmod +x /opt/dsh/deepseek-harness-rs
 
 # 网页前端成品：来自 B 工作流 assets 中间镜像（assets 按 dist/web 新布局三目录装载，
-# 与主 Dockerfile final 阶段同落点 /opt/dsh/dist/web）。
+# 与原主 Dockerfile final 阶段同落点 /opt/dsh/dist/web）。
 # ⚠️ 新布局需要 Rust 宿主包含提交 3f3563e7（dist/web 优先识别、旧布局兼容回退）
 # 或更新；旧版宿主只认旧布局 /opt/dsh/web/dist。
 COPY --from=assets /dist/web /opt/dsh/dist/web
@@ -73,7 +74,7 @@ COPY --from=assets /plugins /opt/dsh/plugins
 # 强制校验拦下（产物完整性由 js 仓构建流程负责，镜像零逻辑、无断言）
 COPY --from=assets /runtime-js /opt/dsh/runtime-js
 
-# 钉版 rg：与原 Dockerfile 逐字一致（musl 静态链接 15.2.0，失败降级 apt ripgrep，不炸构建）
+# 钉版 rg：与原主 Dockerfile final 阶段逐字一致（musl 静态链接 15.2.0，失败降级 apt ripgrep，不炸构建）
 RUN mkdir -p /opt/dsh/runtime/search; \
     ( curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 -o /tmp/rg.tar.gz \
        https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz \
@@ -84,7 +85,7 @@ RUN mkdir -p /opt/dsh/runtime/search; \
     || echo "[rg] github release 下载失败，继续用 apt 的 ripgrep（PATH 兜底，功能兼容）"
 
 # 打包元信息用的主仓 ref：C 工作流固定传 40 位 commit SHA（放 apt 后，换 ref 只让
-# PACKAGE.json 这一层失效，不连累 apt 装包层——与原 Dockerfile 同款考量）
+# PACKAGE.json 这一层失效，不连累 apt 装包层——与原主 Dockerfile final 阶段同款考量）
 ARG ARGS_DSH_RS_REF=main
 
 # 打包元信息（release 根目录的大写 PACKAGE.json 同款字段；故意小写不作为 node anchor）。
@@ -97,7 +98,7 @@ RUN printf '%s\n' \
         '  "host": "deepseek-harness-rs"' \
         '}' > /opt/dsh/PACKAGE.json
 
-# 入口脚本：构建上下文同 ./deepseek-harness-rs（与原 Dockerfile 一致）
+# 入口脚本：构建上下文同 ./deepseek-harness-rs（与原主 Dockerfile final 阶段一致）
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 # git 提交的文件 mode 不保证可执行位，显式 chmod 保证 ENTRYPOINT 能跑
 RUN chmod +x /docker-entrypoint.sh
@@ -106,7 +107,7 @@ VOLUME [ "$DSH_HOME" ]
 
 EXPOSE 3080
 
-# 健康检查（与原 Dockerfile 同款注释态，暂不启用，保持两文件可逐行对照）
+# 健康检查（与原主 Dockerfile final 阶段同款注释态，暂不启用）
 # HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 #     CMD curl -fsS --noproxy '*' "http://127.0.0.1:${DSH_PORT}/" >/dev/null || exit 1
 

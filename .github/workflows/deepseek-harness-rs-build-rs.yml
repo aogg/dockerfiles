@@ -67,9 +67,10 @@ jobs:
         fi
         echo "rs_sha=${RS_SHA}" >> "$GITHUB_OUTPUT"
 
-    # 只构建到 artifacts 目标阶段（主 Dockerfile 的 artifacts 阶段，builder 之后、js 之前）：
-    # 不拉 JS 仓、不做 apt、不构建 final（js 与 final 阶段无依赖边不参与）——零 JS 零 apt；
-    # chef/planner/builder 前缀层与 final 构建完全同键，存量 gha 缓存直接命中
+    # 只构建到 artifacts 目标阶段（Dockerfile.rust 的最后阶段；2026-12-29 起主构建文件
+    # 只处理 Rust 并改名 Dockerfile.rust）：不拉 JS 仓、不做 apt、不构建最终镜像
+    # （运行层在 Dockerfile.merge）——零 JS 零 apt；
+    # chef/planner/builder 层定义与重构前逐字一致，存量 gha 缓存直接命中
     - name: 构建 bin 中间镜像（target=artifacts，零 JS 零 apt）
       uses: docker/build-push-action@v3
       with:
@@ -81,7 +82,7 @@ jobs:
           adockero/deepseek-harness-rs:bin-main
         # Path to the Dockerfile (Default is '{path}/Dockerfile')
         context: ./deepseek-harness-rs
-        file: "./deepseek-harness-rs/Dockerfile"
+        file: "./deepseek-harness-rs/Dockerfile.rust"
         target: artifacts
         # Always attempt to pull a newer version of the image
         pull: true
