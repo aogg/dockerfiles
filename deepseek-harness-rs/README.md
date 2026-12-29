@@ -64,12 +64,12 @@ docker build \
 2026-12-25 起，镜像侧不再内置任何 JS 构建逻辑（旧共享脚本 `build-js-assets.sh` 已整体删除：浅克隆上游 monorepo、历史提取 dist/plugins 基底、fork 补丁、修订号重算、产物断言等 10 步全部下线）。`Dockerfile.assets` 与主 `Dockerfile` 的 js 阶段只做最普通的事——执行 JS 资产源码仓库自己提供的标准命令：
 
 1. `npm ci`（按 js 仓根锁文件安装依赖；标准参数 `--no-audit --no-fund --ignore-scripts`，环境变量 `CYPRESS_INSTALL_BINARY=0` 跳过 Cypress 浏览器下载）
-2. `npm run build`（js 仓 `web/scripts/build.mjs` 内部完成：vite build 输出 `dist/web` → 铺设 `vendor/deepseek-harness/prebuilt/plugins/` 预编译基线插件 → 运行时插件覆盖并重写清单修订号 → 可选插件启动补丁；构建环境需要系统提供 `python3`，标准库即可）
+2. `npm run build`（js 仓 `web/scripts/build.mjs` 内部六步：vite build 输出 `dist/web` → 铺设 `vendor/deepseek-harness/prebuilt/plugins/` 预编译基线插件 → 运行时插件覆盖并重写清单修订号 → 侧栏 5 资源构建（依赖装到 `dist/build/sidebar`，`plugins/` 下不残留 `node_modules`）→ 可选插件启动补丁 → 内置插件资源自检（js 仓 1e546cb 起并入）；构建环境需要系统提供 `python3`（标准库即可）与可联网 npm）
 3. `COPY` 装载三目录：`dist/web`、`plugins`、`runtime-js`（最终镜像放 `JS_ROOT=/opt/dsh`）
 
-侧栏资源与产物自检由 js 仓构建负责；镜像里不写任何补丁、断言、修订号重算、清理代码。
+侧栏资源构建与产物自检已并入 js 仓 `npm run build`（js 仓 1e546cb 起）；镜像里不写任何补丁、断言、修订号重算、清理代码。
 
-**已知状态（2026-12-25，如实记录）**：js 仓 `cd29245` 的 `npm run build` 尚未包含侧栏 5 个浏览器资源（`plugins/dsh-sidebar-workbench-suite/lib/editor|markdown|mermaid|docx|pdf.js`）的构建与产物自检（必需文件、插件清单修订号一致性、可选插件启动适配器一致性等）。因此镜像零逻辑在源码补齐前产出的 `dist/web` 缺侧栏资源——工作流 B 可以跑通但产物不完整，属预期信号；对应修改请求已提交给 js 资产源码仓库（把侧栏构建与产物自检并入 `npm run build`、依赖安装自包含且 `plugins/` 下不残留 `node_modules`），镜像侧不加任何补偿代码，等源码补齐后本链路自动产出完整产物。
+**已知状态（2026-12-29 更新）**：js 仓 `1e546cb` 已落实 2026-12-25 提出的三项必须修改：①侧栏 5 个浏览器资源（`plugins/dsh-sidebar-workbench-suite/lib/editor|markdown|mermaid|docx|pdf.js`）的构建已并入 `npm run build`；②依赖安装自包含（侧栏依赖装到 `dist/build/sidebar`），`plugins/` 下不残留 `node_modules`；③产物自检已并入 build。`npm run verify` 未单独提供——资源自检在 `npm run build` 内执行（缺文件直接构建失败），完整校验（index.html、manifest 修订号、启动补丁一致性等）仍在 `npm run bundle`。
 
 镜像内 `JS_ROOT=/opt/dsh` 的布局（来自独立 JS 仓库；`dist/web` 为镜像构建期产物，按 js 仓新布局口径装载）：
 
@@ -85,11 +85,13 @@ docker build \
   runtime-js/acorn.cjs
   runtime-js/browser-video.js
   runtime-js/ACORN-LICENSE
+  runtime-js/plugin-host/index.cjs（JS 插件宿主入口）
+  runtime-js/plugin-host/vendor/node_modules/（随仓库携带）
 ```
 
 新旧布局兼容：`dist/web` 为新布局（js 仓统一后的产物路径）；Rust 宿主自提交 `3f3563e7` 起新布局优先识别（`dist/web` 与旧布局 `web/dist` 同时存在时优先新布局）、旧布局兼容回退。本镜像按新布局放 `/opt/dsh/dist/web`，因此要求构建镜像所用的 Rust 宿主 ref 包含 `3f3563e7` 或更新；若仍需搭配旧版 Rust 宿主（只认 `/opt/dsh/web/dist`），把主 Dockerfile final 阶段（及 `Dockerfile.merge`）的前端复制行改回旧布局映射 `/opt/dsh/web/dist` 即可（旧布局写法新旧宿主都兼容）。
 
-`runtime-js/` 下 4 个运行时内核脚本随 JS 仓库分发（这 4 件仍入库），是 `JS_ROOT` 必需项，宿主 `validate_root` 启动时会强制校验，缺失会直接报错启动失败。JS 仓库里的 `installer/native-install-upgrade.cjs` 只被 Windows 打包脚本使用，运行时不需要，镜像不复制。`/opt/dsh/config/agent-presets` 与 `/opt/dsh/deepseek-harness-rs` 二进制来自主 Rust 仓库。
+`runtime-js/` 下 4 个运行时内核脚本随 JS 仓库分发（这 4 件仍入库），是 `JS_ROOT` 必需项，宿主 `validate_root` 启动时会强制校验，缺失会直接报错启动失败。`runtime-js/plugin-host/` 随 `runtime-js/**` 整目录进镜像，宿主按 `<JS_ROOT>/runtime-js/plugin-host/index.cjs` 定位。JS 仓库里的 `installer/native-install-upgrade.cjs` 只被 Windows 打包脚本使用，运行时不需要，镜像不复制。`/opt/dsh/config/agent-presets` 与 `/opt/dsh/deepseek-harness-rs` 二进制来自主 Rust 仓库。
 
 运行时 JS 资产来源优先级为 CLI（`--js-dir` / `--js-url`） > 环境变量（`DSH_JS_DIR` / `DSH_JS_URL` / `DSH_JS_SHA256`） > `$DSH_HOME/settings.json` 的 `jsBundle` > 默认可执行文件邻接目录（镜像内即 `/opt/dsh`）；需要临时替换前端/插件/runtime-js 目录可传 `-e DSH_JS_DIR=<目录>`（目录需满足 `JS_ROOT` 布局——新布局 `dist/web` 或旧布局 `web/dist` 二者其一，宿主 Rust 版本决定认哪种，见上方新旧布局兼容说明），或直接透传 `--js-dir` / `--js-url` / `--js-sha256` 给 web 子命令（`--js-dir` 指向的目录同样满足 `JS_ROOT` 布局：新布局 `dist/web` 或旧布局 `web/dist`）。
 

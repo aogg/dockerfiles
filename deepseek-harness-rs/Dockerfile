@@ -30,8 +30,8 @@
 #     变化重新构建，不触发 Rust 依赖编译层失效（主仓与 JS 仓缓存互不影响）。
 #     镜像零逻辑：本阶段只做源码拉取（fetch+checkout，网络重试属源码获取）
 #     + 安装 python3 + 执行 js 仓标准命令 npm ci + npm run build（产物 dist/web）；
-#     侧栏资源构建与产物自检由 js 仓构建流程负责（源码侧待并入，见 js 仓
-#     cd29245 已知状态），镜像侧不保留任何补丁/断言/清理逻辑。
+#     侧栏资源构建与产物自检已由 js 仓并入 npm run build（js 仓 1e546cb 起），
+#     镜像侧不保留任何补丁/断言/清理逻辑。
 # ============================================================
 
 # ---------- 阶段一：chef，装 cargo-chef 与统一工具链 ----------
@@ -264,12 +264,13 @@ RUN apt-get update \
 # 镜像零逻辑构建：进入 JS 仓目录执行其标准命令——
 #   npm ci  按根锁文件安装依赖；CYPRESS_INSTALL_BINARY=0 跳过 Cypress 浏览器下载，
 #           --no-audit --no-fund --ignore-scripts 为 npm 标准安装参数（已核对 js 仓
-#           cd29245 锁文件，带安装脚标的只有 cypress；esbuild 的 Linux 二进制由
-#           可选依赖提供，不依赖安装脚本）
-#   npm run build  js 仓 web/scripts/build.mjs：vite build 输出 dist/web →
+#           1e546cb 根锁文件：带安装脚标的只有 esbuild/fsevents，cypress 已移出；
+#           esbuild 的 Linux 二进制由可选依赖提供，不依赖安装脚本）
+#   npm run build  js 仓 web/scripts/build.mjs 六步：vite build 输出 dist/web →
 #           铺设 vendor/deepseek-harness/prebuilt/plugins/ 预编译基线插件 →
-#           运行时插件覆盖并重写清单修订号 → 可选插件启动补丁；产物自检与
-#           侧栏资源构建由 js 仓构建流程负责（源码侧待并入，镜像不加补偿代码）。
+#           运行时插件覆盖并重写清单修订号 → 侧栏 5 资源构建（依赖装到
+#           dist/build/sidebar，plugins/ 不残留 node_modules）→ 可选插件启动补丁
+#           → 内置插件资源自检（缺文件直接构建失败，js 仓 1e546cb 起）。
 # npm 缓存挂 cache mount：lockfile 不变时依赖零下载，换 JS ref 不连累依赖下载层。
 WORKDIR /src/dsh-js
 RUN --mount=type=cache,target=/root/.npm \

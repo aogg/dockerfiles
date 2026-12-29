@@ -4,9 +4,8 @@ name: deepseek-harness-rs-构建打包JS资产中间镜像
 # 工作流 B：镜像零逻辑构建并打包 JS 资产仓，产物 = assets 中间镜像。
 # 镜像只执行 JS 资产源码仓库自己提供的标准构建命令：npm ci + npm run build
 # （产物 dist/web；见 Dockerfile.assets），不传任何上游/基底参数、无源码级断言、
-# 无共享脚本同步——产物完整性与自检由 js 仓构建流程负责（源码侧尚未把侧栏
-# 资源构建与自检并入 npm run build，见 js 仓 cd29245 已知状态：工作流 B 可跑通
-# 但产物缺侧栏资源，属预期信号，推动源码仓修改，镜像侧不加补偿代码）。
+# 无共享脚本同步——产物完整性与自检由 js 仓构建流程负责（js 仓 1e546cb 起侧栏
+# 资源构建与内置插件资源自检已并入 npm run build，工作流 B 产出完整产物）。
 # 合并工作流 C 经 Dockerfile.merge 的 COPY --from=assets 消费本产物。
 # 标签策略（用户决策 2026-12-24）：只用 assets-main 滚动标签（对应 main 分支，每次
 # 运行覆盖），取消全部 7 位短哈希版本标签——防止 Docker Hub 标签无限堆积、旧镜像
