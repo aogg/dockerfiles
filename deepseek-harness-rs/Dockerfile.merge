@@ -10,11 +10,16 @@
 # （context=./deepseek-harness-rs），entrypoint 改动只重跑 C。
 # ============================================================
 
-# ---------- 阶段 node-runtime：提供插件宿主用的 Node.js 24 二进制 ----------
+# ---------- 阶段 node-runtime：提供插件宿主用的 Node.js 24 二进制 + pnpm 11 ----------
 # 用户拍板放宽（2026-12-29）：node 链路「主要 node:24 即可、不用太精确」——本阶段与
 # Dockerfile.assets 的构建基底均用 node:24-bookworm 标签、不钉 digest；仅 Dockerfile.rust
 # 的 chef 基底（rust:1.97@sha256:…）仍按「基底按 digest 钉版」约定钉 digest，口径以本注释为准。
+# pnpm（方案 A，用户 2026-12-29 拍板）：Rust 主仓插件管理已对齐官方走 pnpm
+# （dsh plugin add/remove/list 与 Web 设置→插件/插件市场安装都调 pnpm，且用 pnpm 11 的
+# allowBuilds 机制），运行镜像必须带 pnpm。这里在主版本 11 上安装并复制进最终镜像，
+# 不额外复制 npm/corepack；pnpm 与 node 同属 bookworm 构建阶段，可借 final 的 node 24 运行。
 FROM node:24-bookworm AS node-runtime
+RUN npm install -g pnpm@11 && pnpm --version
 
 FROM debian:trixie-slim
 
@@ -23,18 +28,20 @@ ENV DSH_HOME=/root/.dsh \
     PATH="/opt/dsh:${PATH}"
 
 # 运行时依赖层：与原主 Dockerfile final 阶段逐字一致（层键稳定，gha 缓存可命中）
-# - git                ：`plugin add github:owner/repo#<commit>` 内部就是 git clone/fetch（rs 安装器自实现）
+# - git                ：插件来源 github:/git 地址，pnpm 解析 Git 依赖必需
 # - ca-certificates/curl：HTTPS 与健康检查、下载钉版 rg
 # - bubblewrap         ：rs 版会话内执行命令走 bwrap 沙箱，不装会话执行命令功能缺失
 # - ripgrep            ：PATH 兜底。rs 找 rg 优先 <exe目录>/runtime/search/rg，
 #                        找不到才回退 PATH——apt 的 ripgrep（trixie 14.1.1）作后备
 # - nodejs             ：TS code 模式运行时依赖 node（trixie 20.19.2），非必需但不装缺功能；
 #                        注意源码编译版不带官方 release 的 runtime/node，apt nodejs 只能
-#                        来自系统包；插件宿主另用镜像内置的 /usr/local/bin/node（24，
+#                        来自系统包；插件宿主与 pnpm 另用镜像内置的 /usr/local/bin/node（24，
 #                        经下方 ENV DSH_NODE_BIN 指定，见下方 COPY --from=node-runtime 行注释）
+# - python3/make/g++   ：插件安装（pnpm add）时带原生构建脚本的依赖（node-gyp 编译，如
+#                        ssh2/cpu-features 等）需要，对齐 node 版镜像的基础工具链
 # - procps/tree/openssh-client/rsync：对齐 node 版参考的基础排障与远程工作区工具
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates bubblewrap curl ripgrep nodejs procps tree openssh-client rsync \
+    && apt-get install -y --no-install-recommends git ca-certificates bubblewrap curl ripgrep nodejs python3 make g++ procps tree openssh-client rsync \
     && git config --global core.autocrlf false \
     && git config --global core.safecrlf false \
     && git config --global --add safe.directory '*' \
@@ -46,6 +53,14 @@ RUN apt-get update \
 # debian:trixie-slim 同属 bookworm→trixie glibc 兼容系（向前兼容），apt 装 nodejs
 # 时已带入 libstdc++6 等运行库，可直接运行
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+
+# pnpm 11（方案 A：只加 pnpm，不复制 npm/corepack）：pnpm 包本体与 bin 软链成对复制，
+# 软链指向 /usr/local/lib/node_modules/pnpm/bin/pnpm.cjs（包内自带 shebang，借 node 24 运行）。
+# 插件安装（dsh plugin / 设置→插件）依赖 PATH 里的 pnpm，缺失会报 pnpm was not found。
+COPY --from=node-runtime /usr/local/lib/node_modules/pnpm /usr/local/lib/node_modules/pnpm
+RUN ln -sf ../lib/node_modules/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm \
+    && ln -sf ../lib/node_modules/pnpm/bin/pnpx.cjs /usr/local/bin/pnpx \
+    && pnpm --version
 
 # 插件宿主（bundle 插件的宿主半部）硬性要求 Node.js 22+（node_plugin_host.rs 版本
 # 检查），发现顺序为「环境变量 DSH_NODE_BIN（非空）→ PATH 里的 node」；PATH 里的

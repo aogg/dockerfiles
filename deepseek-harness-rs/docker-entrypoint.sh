@@ -41,6 +41,28 @@ else
 fi
 
 # ============================================================
+# pnpm 11 新包发布年龄门禁：给 web profile 的 pnpm-workspace.yaml 预置 minimumReleaseAge: 0
+# 背景：dsh 插件安装（dsh plugin / 设置→插件 / 插件市场）全部走 pnpm add；pnpm 11 默认
+#       minimumReleaseAge 非 0（新发布版本按"年龄"拦截，会静默装旧版），而 dsh 的 profile
+#       模板只写 packages/nodeLinker/autoInstallPeers。官方 node 版镜像是预置该 key 绕过的，
+#       这里在启动前补上（不动用户已有配置的其他内容）：
+#         - 文件不存在：按 dsh 官方模板预建并带 minimumReleaseAge: 0
+#           （dsh 首次初始化发现文件已存在会跳过、不会覆盖）
+#         - 文件已存在但缺该 key：在文件末尾追加
+# ============================================================
+PNPM_WS="$DSH_REAL/profiles/web/pnpm-workspace.yaml"
+if [ ! -f "$PNPM_WS" ]; then
+  mkdir -p "$DSH_REAL/profiles/web"
+  printf '%s\n' 'packages:' '  - .' '' 'nodeLinker: hoisted' 'autoInstallPeers: false' 'minimumReleaseAge: 0' > "$PNPM_WS"
+  echo "[dsh-rs-pnpm] 预置 $PNPM_WS（含 minimumReleaseAge: 0）"
+elif ! grep -qE '^[[:space:]]*minimumReleaseAge[[:space:]]*:' "$PNPM_WS"; then
+  printf '\nminimumReleaseAge: 0\n' >> "$PNPM_WS"
+  echo "[dsh-rs-pnpm] 已在 $PNPM_WS 追加 minimumReleaseAge: 0"
+else
+  echo "[dsh-rs-pnpm] $PNPM_WS 已配置 minimumReleaseAge，跳过"
+fi
+
+# ============================================================
 # 执行初始化脚本目录：$DSH_HOME/docker-entrypoint-init-sh/*.sh
 # 目录不存在时跳过；脚本按文件名顺序执行；任一脚本失败即终止启动（受 set -e 影响）
 # ============================================================

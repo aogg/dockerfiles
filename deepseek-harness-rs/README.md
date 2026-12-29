@@ -5,7 +5,7 @@
 与 node 版 [deepseek-harness](../deepseek-harness/) 的差异：
 
 - rust 实现的 Harness，web 入口 `deepseek-harness-rs web --host <h> --port <p>`；`--host` 官方直接接受 `0.0.0.0`（只打 WARNING），不需要 node 版的 profile 配置层覆盖
-- 插件体系目前只装「纯 Web 客户端插件」（`dsh.client.platform=web`），且安装只认 `github:owner/repo#<40位commit>`（npm 包 / 本地目录一律拒绝）
+- 插件管理对齐官方走 pnpm（镜像内置 pnpm 11 + Node 24）：`dsh plugin add/remove/list` 与 Web 设置→插件、插件市场都调用 pnpm 安装，支持 npm 包、Git 来源（`github:owner/repo[#ref]` 等）、本地目录与 tarball；既支持纯 Web 插件（`dsh.client.platform=web`），也支持声明 `dsh.bundle.patch` 的 Node 宿主/混合插件（宿主半部由内置 Node 24 插件宿主运行）
 - 会话内执行命令使用 bubblewrap 沙箱；代码检索优先使用 `<exe目录>/runtime/search/rg`（镜像已放钉版 musl rg 15.2.0，apt ripgrep 作 PATH 兜底）
 - Web 前端成品、内置 8 插件与运行时内核（`runtime-js/`）来自独立 JS 仓库，按 `JS_ROOT` 目录约定消费；主 Rust 仓库不再包含任何 JS
 
@@ -141,7 +141,7 @@ docker run -d --name deepseek-harness-rs \
 
 ### 插件管理
 
-rs 版插件安装器自带 git clone（容器内已装 git），直接在容器里执行：
+rs 版插件管理已对齐官方：`dsh plugin` 在 profile 目录里转发给 pnpm（容器已装 git，镜像内置 pnpm 11 + Node 24 + python3/make/g++），直接在容器里执行：
 
 ```bash
 docker exec deepseek-harness-rs \
@@ -151,8 +151,10 @@ docker exec deepseek-harness-rs \
   deepseek-harness-rs plugin --profile web list
 ```
 
-- 安装格式固定 `github:owner/repo#<40位commit>`，必须是完整 40 位 commit SHA
-- 只装纯 Web 客户端插件：仓库 `package.json` 需声明 `dsh.client.platform=web` 与 `exports["./client"]`，client bundle 不得超过 2 MiB
+- 安装来源对齐官方语法：`github:owner/repo[#ref]`（支持完整 40 位 commit 或分支/tag）、npm 包名 / `name@range`、本地目录绝对路径、本地或远程 tarball；Web 设置→插件与插件市场走同一条 pnpm 链路
+- 支持纯 Web 插件（`dsh.client.platform=web` + `exports["./client"]`，client 入口不超过 2 MiB）和 Node 宿主/混合插件（`dsh.bundle.patch`，宿主半部由内置 Node 24 插件宿主 `<JS_ROOT>/runtime-js/plugin-host/index.cjs` 运行）
+- pnpm 11 构建脚本门禁：带原生/prepare 构建脚本的插件安装会被拦下并列出待批准项（`allowBuilds`）；用 `dsh plugin --profile web pending-builds` 查看待批准清单，再用 `DSH_APPROVED_BUILDS='["包名"]' dsh plugin --profile web add <来源>` 批准后重试
+- entrypoint 启动前会确保 `$DSH_HOME/profiles/web/pnpm-workspace.yaml` 带 `minimumReleaseAge: 0`（避开 pnpm 11 新包发布年龄门禁，否则刚发布的插件版本会被静默装成旧版）
 
 ### 注意事项
 
@@ -163,6 +165,7 @@ docker exec deepseek-harness-rs \
 - 额外参数透传：`docker run ... adockero/deepseek-harness-rs:latest --js-dir /path --trusted-host example.com` 会经入口脚本 `"$@"` 原样传给 `deepseek-harness-rs web`
 - 会话内执行命令依赖 bubblewrap，镜像已内置；代码检索用钉版 rg 15.2.0（musl 静态）
 - 插件宿主（bundle 插件的宿主半部）要求 Node.js 22+：最终镜像（`Dockerfile.merge`）已从 node-runtime 阶段（node:24-bookworm 标签，用户 2026-12-29 拍板不钉 digest）复制 `/usr/local/bin/node`（24 版）并设 `DSH_NODE_BIN=/usr/local/bin/node` 指定给插件宿主；apt 安装的 nodejs（trixie 20.19.2）仍是 TS code 模式的系统 node，插件宿主不会用到它
+- 插件安装依赖 pnpm 11：最终镜像从同一 node-runtime 阶段复制了 pnpm（`/usr/local/bin/pnpm` + `/usr/local/lib/node_modules/pnpm`，方案 A 只加 pnpm，不复制 npm/corepack）；apt 另装 `python3`/`make`/`g++`，供插件依赖里带原生构建脚本（node-gyp）时编译
 
 ### 编译加速（本镜像构建的三层缓存机制）
 
@@ -187,18 +190,18 @@ docker exec deepseek-harness-rs \
 
 ## adockero/deepseek-harness-rs:my 镜像标签（预装 aogg 社区插件）
 
-- `adockero/deepseek-harness-rs:my` - 在原装镜像之上预装 6 个 aogg 社区插件（构建期固定 commit；3 个直接安装 + 3 个构建后布局）
+- `adockero/deepseek-harness-rs:my` - 在原装镜像之上预装 6 个 aogg 社区插件（构建期固定 commit；按 commit 检出/构建后打成 tar.gz 放 `/opt/dsh-my-plugin-packages`，统一经 pnpm 插件链路安装进 profile）
 
-预装插件（3 个直接安装 + 3 个构建后布局）：
+预装插件（6 个均声明 `dsh.bundle.patch` + `dsh.client.platform=web`，构建期按 commit 检出并打包为 tar.gz 后经 `dsh plugin --profile web add` 安装）：
 
 | 插件 | 仓库 commit | 说明 |
 |------|------------|------|
-| dsh-resume-on-restart | `aogg/dsh-resume-on-restart#58049d62b02c2d06abf950369948277a9bd00ab7` | 工作区空闲时自动激活会话 |
-| dsh-im | `aogg/dsh-im#4dfd264b262ab817d5aac3484d12e21ed8f5e676` | IM 即时通讯 |
-| dsh-ssh-workspace | `aogg/dsh-ssh-workspace#054b11035bbd1e2c379d7e365d07880e2e31dbc8` | 远程 SSH 工作区 |
-| dsh-git-idea | `aogg/dsh-git-idea#1138650587efbee869b64d63c454c55e7685385a` | IDEA 风格 git 面板（构建期出 dist/ 再布局） |
-| dsh-better-sidebar | `aogg/DSH-better-sidebar#955f7db27ced2b8e9bbf2707a0045ffa5c1ac041` | 增强侧边栏（构建期出 lib/ 再布局） |
-| dsh-genui-a2ui | `aogg/dsh-genui-a2ui#097b17168dbd5ed7f1603f72c0c23a49ef3ae16e` | Google A2UI 生成式界面（构建期出 lib/ 再布局） |
+| dsh-resume-on-restart | `aogg/dsh-resume-on-restart#58049d62b02c2d06abf950369948277a9bd00ab7` | 工作区空闲时自动激活会话（免构建） |
+| dsh-im | `aogg/dsh-im#7f88f3896864e9c3bb4a050ac99676592b2f5362` | IM 即时通讯（免构建） |
+| dsh-ssh-workspace | `aogg/dsh-ssh-workspace#6587ffaae5ff1cc3d55026064ae06f10db3dcd95` | 远程 SSH 工作区（免构建；ssh2/cpu-features 原生构建脚本在构建期批准） |
+| dsh-git-idea | `aogg/dsh-git-idea#1138650587efbee869b64d63c454c55e7685385a` | IDEA 风格 git 面板（构建期 node build.mjs 出 dist/） |
+| dsh-better-sidebar | `aogg/DSH-better-sidebar#27e087eb6106bf1732722d681800c7d6a370f799` | 增强侧边栏（构建期 pnpm install + pnpm run build 出 lib/） |
+| dsh-genui-a2ui | `aogg/dsh-genui-a2ui#097b17168dbd5ed7f1603f72c0c23a49ef3ae16e` | Google A2UI 生成式界面（构建期 pnpm import + pnpm run build 出 lib/） |
 
 ### 快速开始
 
@@ -224,9 +227,9 @@ docker run -d --name deepseek-harness-rs-my \
 
 ### 注意事项
 
-- 预装插件在镜像构建期完成（模板放在 `/root/.dsh_bak`，容器首次启动播种到 `/root/.dsh`），换插件版本需要重建镜像（改 my/Dockerfile 里的 commit）
+- 预装插件在镜像构建期完成：6 个 tar.gz 持久保存在 `/opt/dsh-my-plugin-packages/`，构建期经 `deepseek-harness-rs plugin --profile web add <tgz>`（pnpm add）安装进 profile，依赖登记为 `file:/opt/dsh-my-plugin-packages/<name>.tgz`；模板放在 `/root/.dsh_bak`，容器首次启动播种到 `/root/.dsh`。`/opt/dsh-my-plugin-packages` 不要删除（容器内后续 pnpm 操作需要解析这些 file: 依赖）；换插件版本需要改 my/Dockerfile 里的 commit 后重建镜像
 - 容器运行后仍可用 `deepseek-harness-rs plugin --profile web add github:...` 追加其他插件，追加的数据进挂载卷，与镜像预装互不影响
-- aogg 插件均为纯 Web 客户端插件；其中 dsh-better-sidebar 的懒加载 chunk（编辑器/mermaid 等）上游走插件 host 侧路由，rs 运行时不执行 host 侧代码，该部分功能不可用，属上游与 rust 版的兼容边界
+- 6 个 aogg 插件均同时声明 `dsh.bundle.patch` 与 Web 客户端清单，由镜像内置的 Node 24 插件宿主运行宿主半部（dsh-better-sidebar 的懒加载 chunk 等 host 侧路由现已可用）；早期「rs 不执行 host 侧代码」的兼容边界已随插件宿主上线解除
 - 无鉴权纯 HTTP、数据持久化等同原装标签
 
 ## 相关链接
