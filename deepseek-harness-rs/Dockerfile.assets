@@ -27,7 +27,7 @@
 # 变体自带 git/ca-certificates，只补 python3。
 # 换 node 版本 = 重新采集并替换本行，显式走 git 评审；与主 Dockerfile js 阶段
 # 用同一基底（同 digest），两侧构建链行为一致、基底层只下载一次。
-FROM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS build
+FROM node:24-bookworm AS build
 
 # 构建依赖：python3（js 仓 npm run build 需要：可选插件启动补丁与侧栏构建脚本
 # 均为标准库 Python 实现）；node/npm/corepack 基底自带，git/ca-certificates
