@@ -282,6 +282,11 @@ FROM debian:trixie-slim
 ENV DSH_HOME=/root/.dsh \
     DSH_PORT=3080 \
     PATH="/opt/dsh:${PATH}"
+# 插件宿主（bundle 插件的宿主半部）硬性要求 Node.js 22+（node_plugin_host.rs
+# 版本检查），发现顺序为「环境变量 DSH_NODE_BIN（非空）→ PATH 里的 node」；
+# PATH 里的 apt nodejs（trixie 20.19.2）不满足 22+，必须显式指定为下方
+# COPY 进来的镜像内置 node（见 COPY --from=js /usr/local/bin/node 行注释）
+ENV DSH_NODE_BIN=/usr/local/bin/node
 
 # 运行时依赖：
 # - git                ：`plugin add github:owner/repo#<commit>` 内部就是 git clone/fetch（rs 安装器自实现）
@@ -290,7 +295,9 @@ ENV DSH_HOME=/root/.dsh \
 # - ripgrep            ：PATH 兜底。rs 找 rg 优先 <exe目录>/runtime/search/rg，
 #                        找不到才回退 PATH——apt 的 ripgrep（trixie 14.1.1）作后备
 # - nodejs             ：TS code 模式运行时依赖 node（trixie 20.19.2），非必需但不装缺功能；
-#                        注意源码编译版不带官方 release 的 runtime/node，node 只能来自系统包
+#                        注意源码编译版不带官方 release 的 runtime/node，apt nodejs 只能
+#                        来自系统包；插件宿主另用镜像内置的 /usr/local/bin/node（24，
+#                        经上方 ENV DSH_NODE_BIN 指定，见下方 COPY --from=js 行注释）
 # - procps/tree/openssh-client/rsync：对齐 node 版参考的基础排障与远程工作区工具
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates bubblewrap curl ripgrep nodejs procps tree openssh-client rsync \
@@ -298,6 +305,13 @@ RUN apt-get update \
     && git config --global core.safecrlf false \
     && git config --global --add safe.directory '*' \
     && rm -rf /var/lib/apt/lists/*
+
+# 插件宿主 node（22+ 硬性要求，见上方 ENV DSH_NODE_BIN 注释）：二进制取自钉 digest
+# 的 js 构建阶段基底 node:24-bookworm（:236；换 node 版本 = 与 :230-234 既有约定
+# 一样重新采集替换并走 git 评审），与 final 基底 debian:trixie-slim 同属
+# bookworm→trixie glibc 兼容系（向前兼容），apt 装 nodejs 时已带入 libstdc++6 等
+# 运行库，可直接运行；apt 的 nodejs 20.19.2 仍是 TS code 模式的系统 node
+COPY --from=js /usr/local/bin/node /usr/local/bin/node
 
 # 主二进制：cargo 产物在 builder 阶段已 cp 到 /buildout（普通目录，
 # 不依赖 cache mount，final 阶段可直接 COPY），放 /opt/dsh/deepseek-harness-rs（已在 PATH）

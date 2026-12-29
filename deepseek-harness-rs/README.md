@@ -129,6 +129,7 @@ docker run -d --name deepseek-harness-rs \
 | `DSH_JS_DIR` | 空（默认用 `/opt/dsh`） | 覆盖 JS 资产目录，优先级高于默认邻接目录，目录需满足 `JS_ROOT` 布局（前端目录为新布局 `dist/web` 或旧布局 `web/dist`，另含 `plugins`、`runtime-js`） |
 | `DSH_JS_URL` | 空 | 从远端下载 JS 资产 bundle（仅 `https://`）；与 `DSH_JS_DIR` 二选一 |
 | `DSH_JS_SHA256` | 空 | 与 `DSH_JS_URL` 搭配的 sha256 校验值 |
+| `DSH_NODE_BIN` | `/usr/local/bin/node` | 插件宿主（bundle 插件的宿主半部）使用的 node 可执行文件路径；插件宿主要求 Node.js 22+，镜像已内置 node 24（取自 js 构建阶段基底 node:24-bookworm 钉 digest）并默认指向它，一般不改；apt 的 nodejs（trixie 20.19.2）不满足 22+，仅作 TS code 模式的系统 node |
 
 ### 插件管理
 
@@ -153,6 +154,7 @@ docker exec deepseek-harness-rs \
 - 运行时内核 `runtime-js/`（`runner.cjs`、`computer-js.cjs`、`acorn.cjs`、`browser-video.js` + `ACORN-LICENSE`）同样来自独立 JS 仓库，是启动必需项；若用旧版 JS 目录（不含 `runtime-js/`）覆盖或挂载，`dsh web` 会因 `validate_root` 校验失败而拒绝启动
 - 额外参数透传：`docker run ... adockero/deepseek-harness-rs:latest --js-dir /path --trusted-host example.com` 会经入口脚本 `"$@"` 原样传给 `deepseek-harness-rs web`
 - 会话内执行命令依赖 bubblewrap，镜像已内置；代码检索用钉版 rg 15.2.0（musl 静态）
+- 插件宿主（bundle 插件的宿主半部）要求 Node.js 22+：镜像 final 阶段已从 js 构建阶段（node:24-bookworm 钉 digest）复制 `/usr/local/bin/node`（24 版）并设 `DSH_NODE_BIN=/usr/local/bin/node` 指定给插件宿主；apt 安装的 nodejs（trixie 20.19.2）仍是 TS code 模式的系统 node，插件宿主不会用到它
 
 ### 编译加速（本镜像构建的三层缓存机制）
 
