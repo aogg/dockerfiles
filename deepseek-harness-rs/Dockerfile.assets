@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/root/.npm \
     CYPRESS_INSTALL_BINARY=0 npm ci --no-audit --no-fund --ignore-scripts
 
 # 标准构建命令：js 仓标准入口，源码仓库内部完成前端、基线插件、运行时插件、
-# 可选插件启动补丁（侧栏资源构建待源码侧并入，见头注释已知状态）。
+# 可选插件启动补丁（侧栏资源构建与产物自检已并入 js 仓 npm run build，js 仓 1e546cb 起）。
 RUN npm run build
 
 # ---------- 阶段二：pack，JS_ROOT 三目录装载 ----------
