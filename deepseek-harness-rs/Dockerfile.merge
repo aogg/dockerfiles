@@ -8,6 +8,13 @@
 # docker-entrypoint.sh 仍由 dockerfiles 仓库构建上下文提供（同原 Dockerfile，
 # context=./deepseek-harness-rs），entrypoint 改动只重跑 C。
 # ============================================================
+
+# ---------- 阶段 node-runtime：提供插件宿主用的 Node.js 24 二进制 ----------
+# 用户拍板放宽（2026-12-29）：组装链路「主要 node:24 即可、不用太精确」，本阶段用
+# node:24-bookworm 标签、不钉 digest；主 Dockerfile 既有「基底按 digest 钉版」约定
+# 不变（其 js 阶段仍钉 digest），两链路口径差异以本注释为准。
+FROM node:24-bookworm AS node-runtime
+
 FROM debian:trixie-slim
 
 ENV DSH_HOME=/root/.dsh \
@@ -21,7 +28,9 @@ ENV DSH_HOME=/root/.dsh \
 # - ripgrep            ：PATH 兜底。rs 找 rg 优先 <exe目录>/runtime/search/rg，
 #                        找不到才回退 PATH——apt 的 ripgrep（trixie 14.1.1）作后备
 # - nodejs             ：TS code 模式运行时依赖 node（trixie 20.19.2），非必需但不装缺功能；
-#                        注意源码编译版不带官方 release 的 runtime/node，node 只能来自系统包
+#                        注意源码编译版不带官方 release 的 runtime/node，apt nodejs 只能
+#                        来自系统包；插件宿主另用镜像内置的 /usr/local/bin/node（24，
+#                        经下方 ENV DSH_NODE_BIN 指定，见下方 COPY --from=node-runtime 行注释）
 # - procps/tree/openssh-client/rsync：对齐 node 版参考的基础排障与远程工作区工具
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates bubblewrap curl ripgrep nodejs procps tree openssh-client rsync \
@@ -29,6 +38,18 @@ RUN apt-get update \
     && git config --global core.safecrlf false \
     && git config --global --add safe.directory '*' \
     && rm -rf /var/lib/apt/lists/*
+
+# 插件宿主 node（22+ 硬性要求，见下方 ENV DSH_NODE_BIN 注释）：二进制取自上方
+# node-runtime 阶段基底 node:24-bookworm（标签，不钉 digest——用户拍板 2026-12-29
+# 放宽「主要 node:24 即可」；主 Dockerfile 既有钉 digest 约定不变），与 final 基底
+# debian:trixie-slim 同属 bookworm→trixie glibc 兼容系（向前兼容），apt 装 nodejs
+# 时已带入 libstdc++6 等运行库，可直接运行
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+
+# 插件宿主（bundle 插件的宿主半部）硬性要求 Node.js 22+（node_plugin_host.rs 版本
+# 检查），发现顺序为「环境变量 DSH_NODE_BIN（非空）→ PATH 里的 node」；PATH 里的
+# apt nodejs（trixie 20.19.2）不满足 22+，必须显式指定为上方 COPY 进来的镜像内置 node
+ENV DSH_NODE_BIN=/usr/local/bin/node
 
 # 主二进制：来自 A 工作流 bin 中间镜像（来源 = named context bin）
 COPY --from=bin /buildout/dsh /opt/dsh/deepseek-harness-rs
