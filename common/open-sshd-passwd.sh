@@ -19,7 +19,7 @@ fi
 echo "=== 检测到 OpenSSH 主版本：$SSH_VERSION ==="
 
 
-if [ ! -f /etc/ssh/docker-run-open-sshd-passwd-sh.tmp ];then
+if [ ! -f /docker-run-open-sshd-passwd-sh.tmp ];then
 
 
 # ===================== 生成 SSH 主机密钥（版本兼容） =====================
@@ -145,7 +145,7 @@ else
 fi
 
 
-    touch /etc/ssh/docker-run-open-sshd-passwd-sh.tmp
+    touch /docker-run-open-sshd-passwd-sh.tmp
 fi
 
 # ===================== 启动 sshd 服务 =====================
